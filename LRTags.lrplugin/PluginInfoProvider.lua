@@ -10,22 +10,39 @@ local provider = {}
 function provider.sectionsForTopOfDialog(f, _)
   return {
     {
-      title = 'LR Tags — Settings (FREE Gemini)',
+      title = 'LR Tags — Settings (Gemini AI)',
 
-      -- ── Google API Key Help ─────────────────────
+      -- ── Google API Key Help ──
       f:row {
         spacing = f:label_spacing(),
         f:static_text {
-          title = 'Google API Key:',
-          width = LrView.share 'label_width',
+            title = 'Google API Key:',
+            width = LrView.share 'label_width',
         },
         f:static_text {
-          title = 'Place your API key in "vision_key.txt" inside the plugin folder.',
-          text_color = import 'LrColor' (0.5, 0.5, 0.5),
+            title = 'Create "vision_key.txt" in the plugin folder and paste your key.',
+            text_color = import 'LrColor' (0.5, 0.5, 0.5),
         },
       },
 
-      -- ── Python path input field ───
+      -- ── CATEGORY SELECTION (New) ──
+      f:row {
+        spacing = f:label_spacing(),
+        f:static_text {
+            title = "Default Category:",
+            width = LrView.share 'label_width',
+        },
+        f:popup_menu {
+            value = LrView.bind 'category_selection',
+            items = {
+                { title = "None (AI Only)", value = "none" },
+                { title = "Wildlife (Adds: expeditions, nature)", value = "wildlife" },
+                { title = "Sports (Adds: action, competition)", value = "sports" },
+            },
+        },
+      },
+
+      -- ── Python path ──
       f:row {
         spacing = f:label_spacing(),
         f:static_text {
@@ -35,27 +52,23 @@ function provider.sectionsForTopOfDialog(f, _)
         f:edit_field {
           value = LrView.bind { key = 'python_path', bind_to_object = prefs },
           width_in_chars = 50,
-          placeholder_string = 'C:\\Users\\...\\python.exe',
         },
       },
 
-      -- ── Test button ────────────────────────
+      -- ── Test button ──
       f:row {
         spacing = f:label_spacing(),
         f:static_text { title = '', width = LrView.share 'label_width' },
         f:push_button {
           title = 'Test Python Connection',
           action = function()
-            local python = (prefs.python_path and prefs.python_path ~= '')
-                           and prefs.python_path or 'python'
-
-            -- Run a quick check
+            local python = (prefs.python_path and prefs.python_path ~= '') and prefs.python_path or 'python'
             LrTasks.startAsyncTask(function()
                 local result = LrTasks.execute('"' .. python .. '" --version')
                 if result == 0 then
-                  LrDialogs.message('Success', 'Python found! You are ready to export.', 'info')
+                  LrDialogs.message('Success', 'Python found!', 'info')
                 else
-                  LrDialogs.message('Error', 'Could not find Python at that path.\nDouble check the path and try again.', 'critical')
+                  LrDialogs.message('Error', 'Python not found.', 'critical')
                 end
             end)
           end,
