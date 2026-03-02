@@ -1,4 +1,8 @@
 *.log
-tags_output.json
-vision_key.txt
 .idea
+tags_output.json
+adobe_credentials.txt
+shutterstock_token.txt
+shutterstock_key.txt
+shutterstock_credentials.txt
+LRTags.lrplugin/vision_key.txt
