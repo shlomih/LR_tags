@@ -1,78 +1,70 @@
-# 📸 LR Tags — AI Tagger for Lightroom & Shutterstock
+# LR-Tags AI Stock Assistant
 
-This tool uses the Gemini AI model to automatically generate 45 specific keywords and a professional description for your photos. 
+A professional-grade automation suite for Adobe Lightroom and standalone JPEG workflows. It uses Gemini AI to automatically generate keywords and descriptions, detect editorial content, and upload photos to Shutterstock and Adobe Stock.
 
-**It does two things at once:**
-1.  **Target Update:** It "bakes" the tags directly into your exported JPEGs so Shutterstock and Adobe Stock can read them automatically.
-2.  **Source Update:** It saves those same tags into your original photo inside the Lightroom Catalog so your library stays organized.
+## 🚀 Key Features
 
----
-
-## 🚀 Quick Start Guide (Non-Developers)
-
-### 1. Install Python
-* Go to [python.org/downloads](https://www.python.org/downloads/) and download the latest version for Windows.
-* **IMPORTANT:** During installation, you **MUST** check the box that says **"Add Python to PATH"**. If you skip this, the plugin will not work.
-
-### 2. Install the "Brains" (Dependencies)
-You need to install three small tools that allow the script to talk to the AI and write metadata.
-1.  Open your **Start Menu**, type `cmd`, and press Enter.
-2.  Copy and paste the following line into the black window and press Enter:
-    ```bash
-    pip install google-genai Pillow iptcinfo3
-    ```
-
-### 3. Setup Your Google AI Key
-1.  Go to [Google AI Studio](https://aistudio.google.com/) and sign in with your Google account.
-2.  Click **"Get API Key"** and copy the long code provided.
-3.  Open the folder where you saved this plugin (the folder named `LR-Tags.lrplugin`).
-4.  **Create a new file** inside that folder:
-    * Right-click in the empty space -> **New** -> **Text Document**.
-    * Rename it exactly: `vision_key.txt` ((Make sure it doesn't end in `.txt.txt`).
-5.  Open that file, paste your API key inside, and **Save**.
-
-> **File Location:** The file must be in the same folder as `tagger.py`.
-> Example: `C:\Plugins\LR-Tags.lrplugin\vision_key.txt`
-
-### 4. Setup in Lightroom
-1.  Open Lightroom Classic.
-2.  Go to **File > Plug-in Manager**.
-3.  Click **Add** (bottom left) and select the `LR-Tags.lrplugin` folder.
-4.  **Category Setup:** In the settings panel, you can choose a "Default Category" (e.g., **Wildlife** or **Sports**). This adds specific tags like "expeditions" to your photos alongside the AI tags.
-5.  Check your **Python Path** and click **"Test Python Connection"**.
-
-### 5. Uploading to Shutterstock & Adobe Stock
-Once your photos are exported and tagged, you can upload them to both platforms simultaneously.
-
-1. **Setup Credentials:**
-   * Create `shutterstock_credentials.txt` (Email and Password).
-   * Create `adobe_credentials.txt` (FTP Username and Password from Adobe Contributor portal).
-2. **Run the Uploader:**
-   ```bash
-   python upload_to_stock.py --path "C:\Your\Export\Folder"
+* **AI Vision Intelligence:** Uses Gemini 2.0/2.5 Flash to generate 45 high-quality keywords and a concise description.
+* **Editorial Detection:** Automatically identifies brand logos, trademarks, and landmarks, marking files as `[Editorial]`.
+* **Quality Control Pre-Check:** Analyzes photos for technical flaws (blur, noise, sensor dust) and warns you.
+* **Multi-Language Support:** Generate metadata in **English, Hebrew, Spanish, or German**.
+* **Smart Quota Management:** Built-in delays to stay within Gemini Free Tier limits (5 RPM / 20 RPD).
 
 ---
 
-## 📸 How to Use
+## 🛠️ Setup & Installation
 
-### Method A: While Exporting (Recommended)
-1.  Select your photos in Lightroom and click **Export**.
-2.  At the very top of the window, change **"Export To:"** to **"LR Tags — AI Tagger"**.
-3.  Ensure your File Settings are set to **JPEG**.
-4.  Click **Export**. The AI will generate tags, add your category keywords (like "expeditions"), and save them to both the JPEG and your RAW file.
+### Step 1: Install Python
+If you don't have Python, follow these steps:
+1. Visit [Python.org](https://www.python.org/downloads/windows/).
+2. Download the latest installer for Windows.
+3. **CRITICAL:** During the installation process, check the box that says **"Add Python to PATH"**. This allows the script to run from any folder.
+4. Click "Install Now".
 
-### Method B: Tagging Existing Photos (Standalone)
-If you have a folder of JPEGs you already exported, you can tag them without re-exporting using the manual tool:
-1.  Open the Command Prompt (`cmd`).
-2.  Type the following command (replace the path with your actual folder path):
-    ```bash
-    python add_tags_to_existing_photo.py --path "C:\Path\To\Your\Photos"
-    ```
+### Step 2: Run Setup
+Double-click `SETUP_PLUGIN.bat`. This script detects your current folder and installs the necessary libraries (`google-genai`, `Pillow`, `iptcinfo3`).
+
+### Step 3: Get your Google Gemini API Key
+To get a free key:
+1. Log in to [Google AI Studio](https://aistudio.google.com/).
+2. Click **"Get API key"** on the left sidebar.
+3. Click **"Create API key in new project"**.
+4. **Copy the Key:** Copy the long string of characters.
+5. **Paste the Key:** Open `LRTags.lrplugin/vision_key.txt` and paste only that string into the file. Save and close.
+
+### Step 4: Configure Adobe Lightroom
+1. Open Lightroom Classic.
+2. Go to **File > Plug-in Manager**.
+3. Click **Add** and select the `LRTags.lrplugin` folder.
+4. Go to the **Export** dialog. Under **Post-Processing**, select "LR-Tags" to enable AI tagging on every export.
 
 ---
 
-## 🛠️ Troubleshooting
-* **Tags not appearing?** Click on a different photo and then back to the original one to force Lightroom to refresh the sidebar.
-* **Wrong Category?** You can change the "Default Category" at any time in the **Plug-in Manager**.
-* **IPTC Error?** If you see files ending in `~` in your folder, the script usually deletes them automatically. These are just temporary backups; if they remain, you can delete them.
-* **Script doesn't run?** Ensure the file is named exactly `add_tags_to_existing_photo.py` and is located in the plugin folder.
+## 🔍 Tools & Utilities
+
+### Model Configuration & Verification
+[cite_start]By default, this suite is configured to use **Gemini 2.5 Flash** or **Gemini 2.0 Flash**. These models provide the best balance of speed and image recognition accuracy for stock photography.
+
+1.  **Check your availability:** Run `python list_models.py` in your terminal. [cite_start]This script will list every model name that your specific API key is authorized to use.
+2.  **Verify your Quota:** Visit your [AI Studio Rate Limits](https://aistudio.google.com/app/plan_and_billing). 
+    * [cite_start]**RPM (Requests Per Minute):** Our scripts use a 13-second delay to stay under a 5 RPM limit[cite: 23].
+    * **RPD (Requests Per Day):** The free tier typically allows 20-50 images per day. If you hit this limit, the script will show a `429 Resource Exhausted` error.
+3.  [cite_start]**Switching Models:** If you find you have access to a newer model (e.g., `gemini-3.0-flash`), open `tagger.py` or `add_tags_to_existing_photo.py` and update the `MODEL` variable at the top.
+
+---
+
+## 📖 How to Use
+
+### 1. Batch Tagging Existing Photos
+```bash
+# Skips already tagged photos to save your daily quota
+python add_tags_to_existing_photo.py --path "G:\Your\Photos\Path"
+```
+
+---
+
+## 🤝 Credits
+This project was created by **Shlomi** with help of **Gemini**, an AI collaborator from Google. 
+* **Shlomi:** Project lead, workflow architect.
+* **Gemini:** Code, logic optimization, and documentation.
+* 
