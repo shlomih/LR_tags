@@ -6,6 +6,7 @@ from pathlib import Path
 from ftplib import FTP_TLS
 from iptcinfo3 import IPTCInfo
 import logging
+from tqdm import tqdm  # Added for progress tracking
 
 # Silence metadata logs
 logging.getLogger('iptcinfo').setLevel(logging.ERROR)
@@ -27,19 +28,21 @@ def has_tags(file_path):
 
 def load_creds(script_dir, platform):
     cf = script_dir / STOCKS[platform]["cred_file"]
-    if not cf.exists(): return None
+    if not cf.exists():
+        return None
+
     lines = cf.read_text().splitlines()
+    if len(lines) < 2:
+        return None
     return lines[0].strip(), lines[1].strip()
 
 
 def upload_file(platform, user, password, file_path, force_upload):
     # Check for tags unless --force is used
     if not force_upload and not has_tags(file_path):
-        print(f"    [-] Skipping {file_path.name}: No tags found. Use --force to upload anyway.")
-        return False
+        return "no_tags"
 
     host = STOCKS[platform]["host"]
-    print(f"--- Uploading to {platform.upper()} ---")
     try:
         ftps = FTP_TLS()
         ftps.connect(host, 21, timeout=60)
@@ -49,12 +52,10 @@ def upload_file(platform, user, password, file_path, force_upload):
         with open(file_path, "rb") as f:
             ftps.storbinary(f"STOR {file_path.name}", f)
 
-        print(f"    [+] Success: {file_path.name}")
         ftps.quit()
-        return True
+        return "success"
     except Exception as e:
-        print(f"    [!] Failed {platform}: {e}")
-        return False
+        return f"error: {e}"
 
 
 def main():
@@ -67,16 +68,35 @@ def main():
     script_dir = Path(__file__).parent
     input_path = Path(args.path)
     targets = ["shutterstock", "adobe"] if args.to == "both" else [args.to]
-    files = [input_path] if input_path.is_file() else list(input_path.glob("*.jpg")) + list(input_path.glob("*.jpeg"))
 
-    print(f"Found {len(files)} files. Force mode: {args.force}")
+    if input_path.is_file():
+        files = [input_path]
+    else:
+        files = list(input_path.glob("*.jpg")) + list(input_path.glob("*.jpeg"))
+
+    print(f"Found {len(files)} files to upload. Force mode: {args.force}")
 
     for platform in targets:
         creds = load_creds(script_dir, platform)
-        if not creds: continue
+        if not creds:
+            print(f"[!] Missing credentials for {platform}. Skipping.")
+            continue
+
         user, pw = creds
-        for f in files:
-            upload_file(platform, user, pw, f, args.force)
+        print(f"\n--- Uploading to {platform.upper()} ---")
+
+        # Progress bar for the upload process
+        with tqdm(total=len(files), desc=f"{platform}", unit="file") as pbar:
+            for f in files:
+                pbar.set_postfix_str(f"File: {f.name[:15]}")
+                result = upload_file(platform, user, pw, f, args.force)
+
+                if result == "no_tags":
+                    pbar.write(f"  [-] Skipped {f.name}: No tags.")
+                elif "error" in result:
+                    pbar.write(f"  [!] Failed {f.name}: {result}")
+
+                pbar.update(1)
 
 
 if __name__ == "__main__":

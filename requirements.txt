@@ -2,3 +2,4 @@ google-genai
 Pillow
 iptcinfo3
 requests-toolbelt
+tqdm
