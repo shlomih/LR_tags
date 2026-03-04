@@ -4,25 +4,35 @@ A professional-grade automation suite for Adobe Lightroom and standalone JPEG wo
 
 ## 🚀 Key Features
 
-* **AI Vision Intelligence:** Uses Gemini 2.0/2.5 Flash to generate 45 high-quality keywords and a concise description.
-* **Editorial Detection:** Automatically identifies brand logos, trademarks, and landmarks, marking files as `[Editorial]`.
-* **Quality Control Pre-Check:** Analyzes photos for technical flaws (blur, noise, sensor dust) and warns you.
+* **AI Vision Intelligence:** Uses **Gemini 2.5 Flash** to generate 45 high-quality keywords and a concise description.
+* **Editorial Detection:** Automatically identifies brand logos, trademarks, and landmarks.
+* **Progress Tracking:** Real-time progress bars for batch tagging and uploading.
 * **Multi-Language Support:** Generate metadata in **English, Hebrew, Spanish, or German**.
-* **Smart Quota Management:** Built-in delays to stay within Gemini Free Tier limits (5 RPM / 20 RPD).
+* **Smart Quota Management:** Built-in 13-second delays to stay within Gemini Free Tier limits (5 RPM).
 
 ---
 
 ## 🛠️ Setup & Installation
 
 ### Step 1: Install Python
-If you don't have Python, follow these steps:
-1. Visit [Python.org](https://www.python.org/downloads/windows/).
-2. Download the latest installer for Windows.
-3. **CRITICAL:** During the installation process, check the box that says **"Add Python to PATH"**. This allows the script to run from any folder.
-4. Click "Install Now".
+* **Windows:** Download the installer from [Python.org](https://www.python.org/downloads/windows/). **CRITICAL:** Check the box **"Add Python to PATH"** during installation.
+* **macOS:** Python 3 is often pre-installed. Open Terminal and type `python3 --version`. If not found, download it from [Python.org](https://www.python.org/downloads/macos/).
 
 ### Step 2: Run Setup
-Double-click `SETUP_PLUGIN.bat`. This script detects your current folder and installs the necessary libraries (`google-genai`, `Pillow`, `iptcinfo3`).
+Choose the instructions for your operating system:
+
+#### **Windows**
+1. Open the plugin folder.
+2. Double-click `SETUP_PLUGIN.bat`.
+
+#### **macOS**
+1. Open the **Terminal** app.
+2. Type `cd ` (with a space) and drag the plugin folder into the terminal window, then hit **Enter**.
+3. Run these commands to give permission and install libraries:
+   ```bash
+   chmod +x setup_mac.sh
+   ./setup_mac.sh
+   ```
 
 ### Step 3: Get your Google Gemini API Key
 To get a free key:
@@ -40,31 +50,71 @@ To get a free key:
 
 ---
 
-## 🔍 Tools & Utilities
+## 🔍 Configuration & Quotas
 
-### Model Configuration & Verification
-[cite_start]By default, this suite is configured to use **Gemini 2.5 Flash** or **Gemini 2.0 Flash**. These models provide the best balance of speed and image recognition accuracy for stock photography.
+### Model Selection
+This suite is strictly configured to use **Gemini 2.5 Flash** (Primary) and **Gemini 2.5 Flash Lite** (Backup). These models provide superior recognition for stock photography. Note: Gemini 1.5 and 2.0 models are not supported in this version.
 
-1.  **Check your availability:** Run `python list_models.py` in your terminal. [cite_start]This script will list every model name that your specific API key is authorized to use.
-2.  **Verify your Quota:** Visit your [AI Studio Rate Limits](https://aistudio.google.com/app/plan_and_billing). 
-    * [cite_start]**RPM (Requests Per Minute):** Our scripts use a 13-second delay to stay under a 5 RPM limit[cite: 23].
-    * **RPD (Requests Per Day):** The free tier typically allows 20-50 images per day. If you hit this limit, the script will show a `429 Resource Exhausted` error.
-3.  [cite_start]**Switching Models:** If you find you have access to a newer model (e.g., `gemini-3.0-flash`), open `tagger.py` or `add_tags_to_existing_photo.py` and update the `MODEL` variable at the top.
+* **Check your availability:** Run `python list_models.py` in your terminal. This script will list every model name that your specific API key is authorized to use.
+
+### Understanding Rate Limits
+The Gemini Free Tier has specific limits. If exceeded, you will see a `429 RESOURCE_EXHAUSTED` error.
+
+* **Verify your Quota:** Visit your [AI Studio Rate Limits](https://aistudio.google.com/app/plan_and_billing). 
+* **RPM (Requests Per Minute):** Our scripts use a 13-second delay to stay under the 5 RPM limit.
+* **RPD (Requests Per Day):** Limits vary by region but usually allow for 20–100 images per day.
+* **Switching Models:** If you find you have access to a newer model (e.g., `gemini-3.0-flash`), open `tagger.py` or `add_tags_to_existing_photo.py` and update the `MODEL` variable at the top.
 
 ---
 
 ## 📖 How to Use
 
-### 1. Batch Tagging Existing Photos
+### 1. Lightroom Integration
+   * In Lightroom, go to **File > Plug-in Manager**.
+   * Click **Add** and select `LRTags.lrplugin`.
+   * **Mac Users:** If the plugin cannot find Python, type `which python3` in Terminal and paste that path into the **Python Path** field in the Plug-in Manager.
+
+### 2. Batch Tagging (Terminal/CMD)
+Use this to tag entire folders of existing photos at once:
+
 ```bash
-# Skips already tagged photos to save your daily quota
-python add_tags_to_existing_photo.py --path "G:\Your\Photos\Path"
+# Windows
+python add_tags_to_existing_photo.py --path "C:\Photos\Alaska"
+
+# macOS
+python3 add_tags_to_existing_photo.py --path "/Users/Name/Photos/Alaska"
+```
+### 3. Uploading to Stock
+Once your photos are tagged, you can upload them to Shutterstock and Adobe Stock simultaneously using the FTP utility.
+
+#### A. Prepare Credential Files
+For the script to log in automatically, you must create two text files in the same folder as the script:
+1. shutterstock_credentials.txt
+2. adobe_credentials.txt
+Example for shutterstock_credentials.txt:
+```Plaintext
+your_email@example.com
+your_secure_ftp_password
 ```
 
+#### B. Run the Upload Script
+Open your terminal or command prompt and use the following command structure:
+```bash
+# Upload a specific folder to both platforms
+python upload_to_stock.py --path "C:\Photos\Export" --to both
+
+# Upload to only one specific platform
+python upload_to_stock.py --path "C:\Photos\Export" --to shutterstock
+```
+
+#### Key Parameters:
+
+* --path: The full path to the folder containing your JPEGs.
+
+* --to: Choose shutterstock, adobe, or both (default is both).
+
+* --force: By default, the script skips photos that have no keywords. Use --force if you want to upload anyway.
 ---
 
 ## 🤝 Credits
 This project was created by **Shlomi** with help of **Gemini**, an AI collaborator from Google. 
-* **Shlomi:** Project lead, workflow architect.
-* **Gemini:** Code, logic optimization, and documentation.
-* 
