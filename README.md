@@ -120,6 +120,18 @@ python upload_to_stock.py --path "C:\Photos\Export" --to shutterstock
 * --to: Choose shutterstock, adobe, or both (default is both).
 
 * --force: By default, the script skips photos that have no keywords. Use --force if you want to upload anyway.
+
+---
+
+## ☕ Support the Project
+
+**"If this plugin has saved you hours of manual tagging and helped streamline your stock photography workflow, consider buying me a coffee. Your support directly helps cover the API costs and the development time required to keep these AI tools updated and free for everyone."**
+
+Your contributions make a real difference in keeping this project alive and evolving!
+
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-ffdd00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/shlomi.photography)
+[![PayPal](https://img.shields.io/badge/PayPal-004595?style=for-the-badge&logo=paypal&logoColor=white)](https://paypal.me/shlomiphotography)
+
 ---
 
 
