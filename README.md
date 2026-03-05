@@ -40,13 +40,19 @@ To get a free key:
 2. Click **"Get API key"** on the left sidebar.
 3. Click **"Create API key in new project"**.
 4. **Copy the Key:** Copy the long string of characters.
-5. **Paste the Key:** Open `LRTags.lrplugin/vision_key.txt` and paste only that string into the file. Save and close.
+5. Open the folder where you saved this plugin (the folder named `LR-Tags.lrplugin`).
+6.  **Create a new file** inside that folder:
+    * Right-click in the empty space -> **New** -> **Text Document**.
+    * Rename it exactly: `vision_key.txt` (Make sure it doesn't end in `.txt.txt`).
+7.   **Paste the Key:** Open `LRTags.lrplugin/vision_key.txt` and paste only that string into the file. Save and close.
+
 
 ### Step 4: Configure Adobe Lightroom
 1. Open Lightroom Classic.
 2. Go to **File > Plug-in Manager**.
 3. Click **Add** and select the `LRTags.lrplugin` folder.
 4. Go to the **Export** dialog. Under **Post-Processing**, select "LR-Tags" to enable AI tagging on every export.
+5. **Category Setup:** In the settings panel, you can choose a "Default Category" (e.g., **Wildlife** or **Sports**). This adds specific tags like "expeditions" to your photos alongside the AI tags.
 
 ---
 
@@ -114,6 +120,13 @@ python upload_to_stock.py --path "C:\Photos\Export" --to shutterstock
 * --to: Choose shutterstock, adobe, or both (default is both).
 
 * --force: By default, the script skips photos that have no keywords. Use --force if you want to upload anyway.
+---
+
+
+## 📩 Contact & Support
+For feedback, bug reports, or feature requests, feel free to reach out:
+* **Email:** [shlomi.photography@gmail.com](mailto:shlomi.photography@gmail.com)
+
 ---
 
 ## 🤝 Credits
