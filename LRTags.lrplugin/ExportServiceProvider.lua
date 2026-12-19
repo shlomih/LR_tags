@@ -12,7 +12,8 @@ local provider = {}
 
 function provider.processRenderedPhotos(functionContext, exportContext)
     local prefs = LrPrefs.prefsForPlugin()
-    local isWin = LrView.osFactory():isWin()
+    -- Use the global WIN_ENV instead of the osFactory method for better stability
+    local isWin = WIN_ENV
 
     -- On Mac, the default is usually 'python3'. On Windows, 'python'.
     local defaultPython = isWin and "python" or "python3"
@@ -20,6 +21,10 @@ function provider.processRenderedPhotos(functionContext, exportContext)
 
     local category = prefs.category_selection or "none"
     local lang = prefs.language_code or "en"
+
+    -- Show the failure dialog at most once per export, not once per photo
+    local errorShown = false
+    local failCount = 0
 
     for i, rendition in exportContext:renditions() do
         local success, pathOrMessage = rendition:waitForRender()
@@ -41,6 +46,9 @@ function provider.processRenderedPhotos(functionContext, exportContext)
                       python, scriptPath, pathOrMessage, outPath, category, lang, logPath)
             end
 
+            -- Remove any stale result so we never apply the previous photo's tags
+            if LrFileUtils.exists(outPath) then LrFileUtils.delete(outPath) end
+
             LrTasks.execute(cmd)
 
             if LrFileUtils.exists(outPath) then
@@ -59,10 +67,22 @@ function provider.processRenderedPhotos(functionContext, exportContext)
                 end
                 LrFileUtils.delete(outPath)
             else
-                local errorLog = LrFileUtils.exists(logPath) and LrFileUtils.readFile(logPath) or "No log created."
-                -- Only show dialog if it actually failed to find tags
-                if not LrFileUtils.exists(outPath) then
-                    LrDialogs.message("AI Tagging Failed", "Check lrtags_debug.log.\n\nError: " .. errorLog)
+                failCount = failCount + 1
+                if not errorShown then
+                    errorShown = true
+                    local errorLog = LrFileUtils.exists(logPath)
+                        and LrFileUtils.readFile(logPath) or "No log created."
+
+                    -- Prefer the short actionable "ERROR:" line over the raw traceback
+                    local short = string.match(errorLog, "ERROR: (.-)\nTraceback")
+                                  or string.match(errorLog, "ERROR: (.*)")
+                                  or errorLog
+                    if #short > 800 then short = string.sub(short, 1, 800) .. "\n..." end
+
+                    LrDialogs.message(
+                        "AI Tagging Failed",
+                        short .. "\n\nFull details: " .. logPath
+                    )
                 end
             end
         end

@@ -4,7 +4,7 @@ A professional-grade automation suite for Adobe Lightroom and standalone JPEG wo
 
 ## 🚀 Key Features
 
-* **AI Vision Intelligence:** Uses **Gemini 2.5 Flash** to generate 45 high-quality keywords and a concise description.
+* **AI Vision Intelligence:** Uses Google's latest **Gemini Flash** model to generate 45 high-quality keywords and a concise description.
 * **Editorial Detection:** Automatically identifies brand logos, trademarks, and landmarks.
 * **Progress Tracking:** Real-time progress bars for batch tagging and uploading.
 * **Multi-Language Support:** Generate metadata in **English, Hebrew, Spanish, or German**.
@@ -22,12 +22,12 @@ A professional-grade automation suite for Adobe Lightroom and standalone JPEG wo
 Choose the instructions for your operating system:
 
 #### **Windows**
-1. Open the plugin folder.
+1. Open the main project folder (the one that contains `SETUP_PLUGIN.bat`).
 2. Double-click `SETUP_PLUGIN.bat`.
 
 #### **macOS**
 1. Open the **Terminal** app.
-2. Type `cd ` (with a space) and drag the plugin folder into the terminal window, then hit **Enter**.
+2. Type `cd ` (with a space) and drag the main project folder (the one that contains `setup_mac.sh`) into the terminal window, then hit **Enter**.
 3. Run these commands to give permission and install libraries:
    ```bash
    chmod +x setup_mac.sh
@@ -40,7 +40,7 @@ To get a free key:
 2. Click **"Get API key"** on the left sidebar.
 3. Click **"Create API key in new project"**.
 4. **Copy the Key:** Copy the long string of characters.
-5. Open the folder where you saved this plugin (the folder named `LR-Tags.lrplugin`).
+5. Open the folder where you saved this plugin (the folder named `LRTags.lrplugin`).
 6.  **Create a new file** inside that folder:
     * Right-click in the empty space -> **New** -> **Text Document**.
     * Rename it exactly: `vision_key.txt` (Make sure it doesn't end in `.txt.txt`).
@@ -59,17 +59,22 @@ To get a free key:
 ## 🔍 Configuration & Quotas
 
 ### Model Selection
-This suite is strictly configured to use **Gemini 2.5 Flash** (Primary) and **Gemini 2.5 Flash Lite** (Backup). These models provide superior recognition for stock photography. Note: Gemini 1.5 and 2.0 models are not supported in this version.
+The scripts try these models in order. If one is overloaded (`503`), rate-limited (`429`) or no longer available (`404`), the next one is used automatically:
 
-* **Check your availability:** Run `python list_models.py` in your terminal. This script will list every model name that your specific API key is authorized to use.
+1. `gemini-flash-latest` (always Google's newest Flash model)
+2. `gemini-3.6-flash`
+3. `gemini-flash-lite-latest` (always Google's newest Flash-Lite model, usually much faster)
+4. `gemini-2.5-flash-lite`
+
+* **Check your availability:** Open a terminal in the `LRTags.lrplugin` folder and run `python list_models.py`. This script will list every model name that your specific API key is authorized to use.
 
 ### Understanding Rate Limits
-The Gemini Free Tier has specific limits. If exceeded, you will see a `429 RESOURCE_EXHAUSTED` error.
+The Gemini Free Tier has specific limits. If one model's limit is exceeded, the scripts move on to the next model. A photo fails with a `429 RESOURCE_EXHAUSTED` error only if no model is left to try.
 
 * **Verify your Quota:** Visit your [AI Studio Rate Limits](https://aistudio.google.com/app/plan_and_billing). 
 * **RPM (Requests Per Minute):** Our scripts use a 13-second delay to stay under the 5 RPM limit.
 * **RPD (Requests Per Day):** Limits vary by region but usually allow for 20–100 images per day.
-* **Switching Models:** If you find you have access to a newer model (e.g., `gemini-3.0-flash`), open `tagger.py` or `add_tags_to_existing_photo.py` and update the `MODEL` variable at the top.
+* **Switching Models:** To use a different model, or to put a faster one first, edit the `MODELS` list at the top of `tagger.py`. Lightroom exports and batch tagging both use this list.
 
 ---
 
@@ -81,15 +86,25 @@ The Gemini Free Tier has specific limits. If exceeded, you will see a `429 RESOU
    * **Mac Users:** If the plugin cannot find Python, type `which python3` in Terminal and paste that path into the **Python Path** field in the Plug-in Manager.
 
 ### 2. Batch Tagging (Terminal/CMD)
-Use this to tag entire folders of existing photos at once:
+Use this to tag entire folders of existing photos at once. Photos that already have keywords are skipped unless you add `--force`.
+
+Open a terminal in the `LRTags.lrplugin` folder and run:
 
 ```bash
 # Windows
-python add_tags_to_existing_photo.py --path "C:\Photos\Alaska"
+python add_tags_to_existing_photo.py --path "<path to your export>"
 
 # macOS
-python3 add_tags_to_existing_photo.py --path "/Users/Name/Photos/Alaska"
+python3 add_tags_to_existing_photo.py --path "<path to your export>"
 ```
+
+**Windows shortcut:** `run_script.ps1` in the main project folder installs the required libraries in a virtual environment and then runs the batch tagger. Open PowerShell in the main project folder and run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\run_script.ps1 -Path "<path to your export>"
+```
+If you leave out `-Path`, it asks for the folder. Add `-Force` to redo photos that already have keywords.
+
 ### 3. Uploading to Stock
 Once your photos are tagged, you can upload them to Shutterstock and Adobe Stock simultaneously using the FTP utility.
 
