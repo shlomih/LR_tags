@@ -93,7 +93,7 @@ A window for tagging exported JPEGs before you sell them on stock sites. It comb
 * **AI tags:** what Gemini sees in the photo.
 * **Theme tags:** ideas such as *Leadership*, added only to photos they fit. A lion can get "leader"; a small bird gets nothing.
 
-**Start it:** double-click `run_app.bat` in the main project folder. The first start installs the libraries and can take a few minutes. It uses the same `vision_key.txt` as the plugin (see Step 3 above).
+**Start it:** double-click `run_app.bat` in the main project folder. The first start installs the libraries and can take a few minutes. It uses the same `vision_key.txt` as the plugin (see Step 3 above), unless you enter another key with **Gemini key...**.
 
 1. Add a folder or files, or drag them into the window. Untick photos you don't want to tag.
 2. Type the location and your tags, and tick the themes. You can save these settings as a preset.
@@ -109,6 +109,14 @@ Good to know:
 * Only the tags in the JPEG change. The picture itself and your Lightroom catalog stay the same.
 * Check the keywords before you upload, especially for Getty/iStock, where you cannot change them after a photo is accepted.
 * **Privacy:** Gemini receives a small copy of each photo. On Google's free plan, Google may use what you send to improve its products. On the paid plan it does not.
+
+**Make an installer** for people without Python: install [Inno Setup](https://jrsoftware.org/isinfo.php), then run this in the main project folder. It creates `dist\StockTagger-Setup-<version>.exe`. Change the version in `stock_tagger/version.py` first.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File installer\build.ps1
+```
+
+To run the tests: `pip install -r stock_tagger/requirements.txt -r tests/requirements.txt`, then `python -m unittest discover tests`.
 
 ### 3. Batch Tagging (Terminal/CMD)
 Use this to tag entire folders of existing photos at once. Photos that already have keywords are skipped unless you add `--force`.

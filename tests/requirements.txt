@@ -1,0 +1,3 @@
+# Only for the tests. pyexiv2 is GPL, so the app itself must not use it.
+pyexiv2
+iptcinfo3

@@ -2,14 +2,16 @@
 import logging
 import re
 import sys
+import tempfile
 import threading
 import traceback
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThread, QThreadPool, Signal
-from PySide6.QtGui import (QColor, QIcon, QImage, QImageReader, QKeySequence, QPixmap, QShortcut,
+from PIL import Image
+from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThread, QThreadPool, QUrl, Signal
+from PySide6.QtGui import (QColor, QDesktopServices, QIcon, QImage, QImageReader, QKeySequence, QPixmap, QShortcut,
                            QSyntaxHighlighter, QTextCharFormat)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
                                QDialogButtonBox, QFileDialog,
@@ -19,10 +21,13 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 import engine
+import keystore
 import metadata
+import providers
 from engine import ADD, EXISTING, MINE, REPLACE, SKIP, THEME, Settings, TagEdit
 from presets import Store
 from providers import FatalError, GeminiProvider
+from version import VERSION
 
 THEMES = ["Leadership", "Strength", "Courage", "Family", "Teamwork", "Freedom", "Solitude",
           "Patience", "Conservation", "Adventure", "Tranquility", "Success"]
@@ -32,6 +37,7 @@ THUMB = QSize(96, 64)
 WAITING, WORKING, SAVED, SKIPPED, FAILED, TAGGED = (
     "Waiting", "Working...", "Saved", "Skipped", "Failed", "Has tags")
 COLORS = {SAVED: "#2e9e5b", FAILED: "#d64545", WORKING: "#3b82d6", SKIPPED: "#8a8a8a"}
+HERE = Path(__file__).resolve().parent  # in the installed app: its _internal folder
 THEME_COLOR, MINE_COLOR = "#b45cd6", "#2e9e5b"
 
 
@@ -364,6 +370,69 @@ class TagEditDialog(QDialog):
             super().accept()
 
 
+class KeyDialog(QDialog):
+    """Asks for the user's own Gemini key and checks it with Google."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Gemini key")
+        self.setMinimumWidth(500)
+        text = QLabel(
+            "Stock Tagger uses Google's Gemini to look at your photos. You need your own key:"
+            f"<ol><li>Open <a href='{providers.KEY_PAGE}'>Google AI Studio</a> and sign in.</li>"
+            "<li>Create an API key and copy it.</li><li>Paste it here.</li></ol>"
+            "<b>Before you start</b><ul>"
+            "<li>A small copy of each photo you tag is sent to Google.</li>"
+            "<li>On Google's free plan, Google may use your photos to improve its products, and people "
+            "may look at them. On the paid plan it does not use them for this.</li>"
+            "<li>Google requires users to be 18 or older. In the European Economic Area, "
+            "Switzerland and the UK, use a key with the paid plan.</li>"
+            "<li>Google charges you for the paid plan.</li></ul>"
+            "See <a href='https://ai.google.dev/gemini-api/terms'>Google's terms</a>. The key stays on "
+            "this computer and is sent only to Google.", wordWrap=True, openExternalLinks=True)
+        self.key = QLineEdit(placeholderText="Paste your key", echoMode=QLineEdit.EchoMode.Password)
+        show = QCheckBox("Show the key")
+        show.toggled.connect(lambda on: self.key.setEchoMode(
+            QLineEdit.EchoMode.Normal if on else QLineEdit.EchoMode.Password))
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        if keystore.load():
+            self.key.setPlaceholderText("A key is saved. Paste another one to replace it")
+            forget = buttons.addButton("Delete saved key", QDialogButtonBox.ButtonRole.DestructiveRole)
+            forget.clicked.connect(self.forget)
+        layout = QVBoxLayout(self)
+        for part in (text, self.key, show, buttons):
+            layout.addWidget(part)
+
+    def forget(self):
+        keystore.delete()
+        self.reject()
+
+    def accept(self):
+        key = "".join(self.key.text().split()).strip("\"'")
+        if not key:
+            QMessageBox.warning(self, "Gemini key", "Paste your key first.")
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            valid, reason = providers.check_key(key)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if valid is False:
+            QMessageBox.warning(self, "Gemini key", reason)
+            return
+        if valid is None and QMessageBox.question(
+                self, "Gemini key", f"{reason}\n\nSave the key anyway?") != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            keystore.save(key)
+        except OSError as e:
+            QMessageBox.critical(self, "Gemini key", f"The key could not be saved:\n\n{e}")
+            return
+        super().accept()
+
+
 class Photo:
     def __init__(self, path, item):
         self.path, self.item = path, item  # item is the first cell of its row
@@ -431,6 +500,11 @@ class Window(QMainWindow):
         for button in (self.add_folder, self.add_files, self.clear):
             top.addWidget(button)
         top.addStretch()
+        self.key_button, about = QPushButton("Gemini key..."), QPushButton("About")
+        self.key_button.clicked.connect(self.enter_key)
+        about.clicked.connect(self.show_about)
+        top.addWidget(self.key_button)
+        top.addWidget(about)
 
         self.all_ticked = QCheckBox()
         self.all_ticked.setToolTip("Tick or untick all photos. Only ticked photos are tagged.")
@@ -700,8 +774,26 @@ class Window(QMainWindow):
         box.exec()
         return choices.get(box.clickedButton())
 
+    def enter_key(self):
+        return bool(KeyDialog(self).exec())
+
+    def show_about(self):
+        box = QMessageBox(QMessageBox.Icon.Information, "About Stock Tagger", (
+            f"<b>Stock Tagger {VERSION}</b><br>Tags photos for stock sites, with help from Google's Gemini."
+            "<p>AI tags can be wrong. Check them before you upload your photos.</p>"
+            "<p>This app uses Qt and PySide6 under the GNU LGPL version 3, and other open-source "
+            "libraries. Stock Tagger is not made or approved by Google or by any stock site.</p>"), parent=self)
+        box.setStandardButtons(QMessageBox.StandardButton.Close)
+        folder = HERE / "licenses"
+        licenses = box.addButton("Open licences", QMessageBox.ButtonRole.ActionRole) if folder.is_dir() else None
+        box.exec()
+        if licenses and box.clickedButton() is licenses:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
     def run(self, paths, existing=None):
         if not paths or self.worker or not self.settle_edits():
+            return
+        if self.make_provider is GeminiProvider and not providers.gemini_key() and not self.enter_key():
             return
         settings = self.settings.get()
         unusable = engine.split_tags(settings.location)[1] + engine.split_tags(settings.my_tags)[1]
@@ -793,7 +885,7 @@ class Window(QMainWindow):
     def update_buttons(self):
         busy = self.worker is not None
         self.settings.setEnabled(not busy)
-        for button in (self.add_folder, self.add_files):
+        for button in (self.add_folder, self.add_files, self.key_button):
             button.setEnabled(not busy)
         self.clear.setEnabled(not busy and bool(self.photos))
         ticked = sum(p.ticked for p in self.photos.values())
@@ -830,8 +922,34 @@ class Window(QMainWindow):
         event.accept()
 
 
+def self_test(report):
+    """Checks an installed copy without a window: StockTagger.exe --self-test report.txt"""
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            photo, preview = Path(folder, "photo.jpg"), Path(folder, "preview.jpg")
+            Image.effect_noise((1600, 1200), 60).convert("RGB").save(photo)
+            wanted = metadata.Metadata("Title", "Description", ["lion", "big cat"])
+            metadata.write(photo, wanted)
+            if metadata.read(photo) != wanted:
+                raise RuntimeError("The tags were not saved")
+            engine.make_preview(photo, preview)
+            if QImageReader(str(preview)).read().isNull():
+                raise RuntimeError("The picture cannot be shown")
+        valid, reason = providers.check_key("not-a-key")
+        if valid is not False:
+            raise RuntimeError(f"Google: {reason}")
+        result = f"OK {VERSION}"
+    except Exception:
+        result = traceback.format_exc()
+    Path(report).write_text(result, encoding="utf-8")
+    return 0 if result.startswith("OK") else 1
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--self-test":
+        sys.exit(self_test(sys.argv[2]))
     app = QApplication(sys.argv)
+    app.setWindowIcon(QIcon(str(HERE / "icon.ico")))
     store = Store()
 
     def crash(kind, error, trace):

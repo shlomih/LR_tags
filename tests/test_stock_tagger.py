@@ -7,10 +7,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import pyexiv2  # an independent check; the app does not use it
+from lxml import etree
 from PIL import Image, ImageCms
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "stock_tagger"))
 import engine  # noqa: E402
+import keystore  # noqa: E402
 import metadata  # noqa: E402
 import presets  # noqa: E402
 import providers  # noqa: E402
@@ -35,6 +38,10 @@ def answer(**changes):
             "theme_keywords": [{"theme": "Leadership", "keywords": ["leader", "authority"]}],
             "shows_brand_or_logo": False, "shows_recognizable_person": False}
     return {**base, **changes}
+
+
+def as_list(value):
+    return value if isinstance(value, list) else [value]
 
 
 class FakeAI:
@@ -121,10 +128,10 @@ class MetadataTests(TempFolder):
         photo = make_photo(self.dir / "a.jpg")
         metadata.write(photo, Metadata("One", "First", ["a", "b", "c"]))
         metadata.write(photo, Metadata("Two", "Second", ["d"]))
-        with metadata.pyexiv2.ImageData(photo.read_bytes()) as img:
+        with pyexiv2.ImageData(photo.read_bytes()) as img:
             xmp, iptc = img.read_xmp(), img.read_iptc()
         self.assertEqual(xmp["Xmp.dc.subject"], ["d"])
-        self.assertEqual(metadata._as_list(iptc["Iptc.Application2.Keywords"]), ["d"])
+        self.assertEqual(as_list(iptc["Iptc.Application2.Keywords"]), ["d"])
         self.assertEqual(iptc["Iptc.Application2.ObjectName"], "Two")
         self.assertEqual(iptc["Iptc.Application2.Caption"], "Second")
 
@@ -135,17 +142,75 @@ class MetadataTests(TempFolder):
 
     def test_old_encoding_is_kept_readable(self):
         photo = make_photo(self.dir / "a.jpg")
-        with metadata.pyexiv2.ImageData(photo.read_bytes()) as img:
+        with pyexiv2.ImageData(photo.read_bytes()) as img:
             img.modify_iptc({"Iptc.Application2.Copyright": "José"}, encoding="cp1252")
             photo.write_bytes(img.get_bytes())
         metadata.write(photo, Metadata("T", "D", ["k"]))
-        with metadata.pyexiv2.ImageData(photo.read_bytes()) as img:
+        with pyexiv2.ImageData(photo.read_bytes()) as img:
             self.assertEqual(img.read_iptc()["Iptc.Application2.Copyright"], "José")
 
     def test_long_text_is_cut_between_words(self):
         self.assertEqual(metadata.shorten("aaa bbb ccc", 7), "aaa bbb")
         self.assertEqual(metadata.shorten("aaa bbb ccc", 8), "aaa bbb")
         self.assertLessEqual(len(metadata.shorten("é" * 80, 64).encode()), 64)
+
+    def insert(self, photo, marker, data):
+        jpeg = photo.read_bytes()
+        photo.write_bytes(jpeg[:2] + metadata._segment(marker, data) + jpeg[2:])
+
+    def test_other_xmp_stays(self):
+        photo = make_photo(self.dir / "a.jpg")
+        self.insert(photo, 0xE1, metadata.XMP_HEADER + """<?xpacket begin="" id="x"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="uuid:1" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="+0.35"/>
+<rdf:Description rdf:about="uuid:1" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:m="urn:m">
+<dc:creator><rdf:Seq><rdf:li>José</rdf:li></rdf:Seq></dc:creator>
+<dc:title><rdf:Alt><rdf:li xml:lang="de">Löwe</rdf:li><rdf:li xml:lang="x-default">Old</rdf:li></rdf:Alt></dc:title>
+<dc:subject><rdf:Bag><rdf:li>old &amp; tired</rdf:li></rdf:Bag></dc:subject>
+<m:Source rdf:parseType="Resource"><dc:title>A source photo</dc:title></m:Source>
+</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>""".encode())
+        self.assertEqual(metadata.read(photo), Metadata("Old", "", ["old & tired"]))
+        metadata.write(photo, Metadata("New <1>", "D", ["a & b"]))
+        self.assertEqual(metadata.read(photo), Metadata("New <1>", "D", ["a & b"]))
+        text = metadata._blocks(photo.read_bytes())[0].decode("utf-8")
+        for kept in ('crs:Exposure2012="+0.35"', "José", "A source photo"):
+            self.assertIn(kept, text)
+        for gone in (">Old<", "Löwe", "tired"):
+            self.assertNotIn(gone, text)
+
+    def test_big_photoshop_blocks_and_their_order(self):
+        photo = make_photo(self.dir / "a.jpg")
+        big, path = bytes(range(256)) * 400, b"work path"
+        block = b"".join(b"8BIM" + n.to_bytes(2, "big") + name + len(d).to_bytes(4, "big") + d + b"\0" * (len(d) % 2)
+                         for n, name, d in ((0x040C, b"\0\0", big), (0x0425, b"\0\0", b"x" * 16),
+                                            (0x07D0, b"\x04Path\0", path)))
+        for i in reversed(range(0, len(block), 60000)):
+            self.insert(photo, 0xED, metadata.IPTC_HEADER + block[i:i + 60000])
+        metadata.write(photo, Metadata("T", "D", ["k"]))
+        resources, names, rest = metadata._resources(metadata._blocks(photo.read_bytes())[1])
+        self.assertEqual([n for n, _ in resources], [0x040C, 0x0425, 0x07D0, 0x0404])
+        self.assertEqual((resources[0][1], resources[2][1], names[2], rest), (big, path, b"\x04Path\0", b""))
+        self.assertEqual(resources[1][1], metadata.hashlib.md5(resources[3][1]).digest())
+        with pyexiv2.ImageData(photo.read_bytes()) as img:
+            self.assertEqual(as_list(img.read_iptc()["Iptc.Application2.Keywords"]), ["k"])
+
+    def test_damaged_blocks_are_refused(self):
+        for marker, data in ((0xE1, metadata.XMP_HEADER + b"<x:xmpmeta"),
+                             (0xED, metadata.IPTC_HEADER + b"8BIM\x04\x04\0\0\0\0\0\x06\x1c\x02\x19\0\x09a")):
+            photo = make_photo(self.dir / "a.jpg")
+            self.insert(photo, marker, data)
+            before = photo.read_bytes()
+            with self.assertRaisesRegex(ValueError, "damaged"):
+                metadata.write(photo, Metadata("T", "D", ["k"]))
+            self.assertEqual(photo.read_bytes(), before)
+
+    def test_empty_values_and_control_characters(self):
+        photo = make_photo(self.dir / "a.jpg")
+        metadata.write(photo, Metadata("T\x00\x0b1", "", []))
+        self.assertEqual(metadata.read(photo), Metadata("T 1", "", []))
+        with pyexiv2.ImageData(photo.read_bytes()) as img:
+            self.assertNotIn("Xmp.dc.subject", img.read_xmp())
+        etree.fromstring(metadata._blocks(photo.read_bytes())[0])
 
     def test_failed_save_leaves_the_original(self):
         photo = make_photo(self.dir / "a.jpg")
@@ -237,7 +302,7 @@ class ProviderTests(TempFolder):
         client = mock.Mock()
         client.models.generate_content.side_effect = generate
         photo = make_photo(self.dir / "a.jpg")
-        with mock.patch.object(tagger, "load_api_key", return_value="x"), \
+        with mock.patch.object(providers, "gemini_key", return_value="x"), \
                 mock.patch.object(tagger, "make_client", return_value=client):
             return providers.GeminiProvider().ask(photo, "prompt", {})
 
@@ -259,9 +324,51 @@ class ProviderTests(TempFolder):
         self.assertNotIsInstance(caught.exception, (providers.FatalError, providers.RateLimited))
 
     def test_missing_key(self):
-        with mock.patch.object(providers.tagger, "load_api_key", side_effect=RuntimeError("no key")), \
+        with mock.patch.object(providers, "gemini_key", return_value=""), \
                 self.assertRaises(providers.FatalError):
             providers.GeminiProvider()
+
+
+class KeyTests(TempFolder):
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(keystore, "default_path", return_value=self.dir / "x" / "settings.json")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_save_load_delete(self):
+        self.assertEqual(keystore.load(), "")
+        keystore.save("AQ.secret")
+        self.assertEqual(keystore.load(), "AQ.secret")
+        if sys.platform == "win32":
+            self.assertNotIn(b"secret", keystore.key_path().read_bytes())
+            keystore.key_path().write_bytes(b"from another computer")
+            self.assertEqual(keystore.load(), "")
+        keystore.delete()
+        keystore.delete()
+        self.assertFalse(keystore.key_path().exists())
+
+    def test_which_key_is_used(self):
+        with mock.patch.object(providers.tagger, "load_api_key", return_value="plugin"):
+            self.assertEqual(providers.gemini_key(), "plugin")
+            with mock.patch.object(sys, "frozen", True, create=True):
+                self.assertEqual(providers.gemini_key(), "")
+            keystore.save("mine")
+            self.assertEqual(providers.gemini_key(), "mine")
+        keystore.delete()
+        with mock.patch.object(providers.tagger, "load_api_key", side_effect=RuntimeError("none")):
+            self.assertEqual(providers.gemini_key(), "")
+
+    def test_check_key(self):
+        errors = providers.tagger.genai_errors
+
+        def error(code):
+            return errors.APIError(code, {"error": {"code": code, "status": "X", "message": "m"}}, None)
+        for reply, expected in ((None, True), (error(400), False), (error(403), False), (error(404), True),
+                                (error(503), None), (OSError("offline"), None)):
+            with mock.patch.object(providers.tagger.genai, "Client") as client:
+                client.return_value.models.get.side_effect = reply
+                self.assertIs(providers.check_key("k")[0], expected)
 
 
 class EditTests(TempFolder):

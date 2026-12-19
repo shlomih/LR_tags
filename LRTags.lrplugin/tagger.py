@@ -3,7 +3,6 @@ from pathlib import Path
 from google import genai
 from google.genai import errors as genai_errors
 from PIL import Image
-from iptcinfo3 import IPTCInfo
 
 # Force UTF-8 on stdout/stderr so non-Latin paths (Hebrew folder names) log correctly
 for _stream in ("stdout", "stderr"):
@@ -163,6 +162,7 @@ def parse_result(raw_text):
 
 def write_metadata_to_jpeg(file_path, keywords, description, is_editorial):
     try:
+        from iptcinfo3 import IPTCInfo  # only here: the Stock Tagger app does without it
         info = IPTCInfo(file_path, force=True)
         info["keywords"] = [str(k).encode("utf-8") for k in keywords]
         final_desc = f"[Editorial] {description}" if is_editorial else description

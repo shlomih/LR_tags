@@ -15,7 +15,9 @@ from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 import app  # noqa: E402
+import keystore  # noqa: E402
 import metadata  # noqa: E402
+import providers  # noqa: E402
 from engine import ADD, REPLACE, SKIP, Settings  # noqa: E402
 from metadata import Metadata  # noqa: E402
 from presets import Store  # noqa: E402
@@ -345,6 +347,35 @@ class WindowTests(TempFolder):
         self.wait(lambda: self.win.worker is None)  # tagging would wait for the AI
         self.assertEqual(self.column(app.STATUS), ["Saved"] * 3)
         self.assertEqual(metadata.read(self.photos / "a.jpg").keywords, ["Kenya"])
+
+    def enter_key(self, text, answer):
+        """Fill in the key dialog; answer is what Google says about the key."""
+        def fill(dialog):
+            dialog.key.setText(text)
+            dialog.accept()
+            return dialog.result()
+        with mock.patch.object(app.KeyDialog, "exec", fill, create=True), \
+                mock.patch.object(providers, "check_key", return_value=answer), \
+                mock.patch.object(keystore, "default_path", return_value=self.dir / "settings.json"):
+            return self.win.enter_key(), keystore.load()
+
+    def test_gemini_key(self):
+        self.assertEqual(self.enter_key(' "good key" ', (True, "")), (True, "goodkey"))
+        self.assertEqual(self.enter_key("bad", (False, "not accepted")), (False, "goodkey"))
+        self.assertEqual(self.enter_key("", (True, "")), (False, "goodkey"))
+        self.reply = Button.No
+        self.assertEqual(self.enter_key("offline", (None, "no internet")), (False, "goodkey"))
+        self.reply = Button.Yes
+        self.assertEqual(self.enter_key("offline", (None, "no internet")), (True, "offline"))
+
+    def test_asks_for_a_key_before_the_first_run(self):
+        self.load()
+        self.win.make_provider = app.GeminiProvider
+        with mock.patch.object(providers, "gemini_key", return_value=""), \
+                mock.patch.object(self.win, "enter_key", return_value=False) as ask:
+            self.win.start.click()
+        ask.assert_called_once()
+        self.assertIsNone(self.win.worker)
 
     def test_tick_and_untick_all(self):
         self.load()
