@@ -3,7 +3,8 @@ from pathlib import Path
 
 # Locate the key in the plugin subfolder
 script_dir = Path(__file__).parent
-key_file = script_dir / "LRTags.lrplugin" / "vision_key.txt"
+# key_file = script_dir / "LRTags.lrplugin" / "vision_key.txt"
+key_file = script_dir / "vision_key.txt"
 
 if not key_file.exists():
     print(f"Error: vision_key.txt not found at {key_file}")
@@ -17,7 +18,7 @@ else:
     try:
         for m in client.models.list():
             # In the new SDK, we check 'supported_actions'
-            if 'generateContent' in m.supported_actions:
+            if 'generateContent' in (m.supported_actions or []):
                 status = "[RECOMMENDED]" if "flash" in m.name.lower() else ""
                 print(f"- {m.name} {status}")
     except Exception as e:

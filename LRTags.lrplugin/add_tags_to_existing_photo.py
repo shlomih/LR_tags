@@ -11,12 +11,13 @@ from PIL import Image
 from iptcinfo3 import IPTCInfo
 from tqdm import tqdm
 
-# Silence noisy metadata logs
+from tagger import MODELS  # one shared model list, tried in order
+
+# Silence noisy metadata logs (tagger.py turns on INFO logging when imported)
+logging.getLogger().setLevel(logging.WARNING)
 logging.getLogger('iptcinfo').setLevel(logging.ERROR)
 
 # --- Configuration ---
-PRIMARY_MODEL = "gemini-2.5-flash"
-BACKUP_MODEL = "gemini-2.5-flash-lite"
 NUM_KEYWORDS = 45
 RESIZE_MAX_PX = 1024
 
@@ -26,13 +27,21 @@ PROMPT = f"""Analyse this photo carefully and return a JSON object:
 Do not return anything except the JSON."""
 
 
-def get_available_models(client):
-    """Fetch list of models supported by the API key."""
-    try:
-        return [m.name for m in client.models.list() if 'generateContent' in m.supported_actions]
-    except Exception as e:
-        print(f"Error checking models: {e}")
-        return []
+def generate(client, contents):
+    """Ask each model in turn; move on if one is missing, rate-limited or overloaded."""
+    last_err = None
+    for model in MODELS:
+        try:
+            return client.models.generate_content(model=model, contents=contents)
+        except errors.APIError as e:  # 4xx and 5xx
+            msg = str(e)
+            # A bad key fails on every model and every photo - stop the whole run.
+            if "API_KEY_INVALID" in msg or "API key not valid" in msg:
+                sys.exit("Google rejected the API key in vision_key.txt. "
+                         "Create a new one at https://aistudio.google.com/apikey")
+            last_err = e
+            tqdm.write(f"  {model} failed ({msg[:100]}), trying next model...")
+    raise RuntimeError(f"All models failed. Last error: {last_err}")
 
 
 def write_metadata(image_path, keywords, description):
@@ -55,11 +64,8 @@ def write_metadata(image_path, keywords, description):
         return False
 
 
-def process_image(image_path, client, force_redo, model_to_use=None, is_fallback=False):
+def process_image(image_path, client, force_redo):
     """Handles resizing, AI call, and metadata writing for a single image."""
-    if model_to_use is None:
-        model_to_use = PRIMARY_MODEL
-
     # Skip if already tagged (unless force)
     if not force_redo:
         try:
@@ -73,15 +79,13 @@ def process_image(image_path, client, force_redo, model_to_use=None, is_fallback
 
     try:
         # Resize for AI
-        img = Image.open(image_path)
-        img.thumbnail((RESIZE_MAX_PX, RESIZE_MAX_PX))
-        img.save(temp_thumb, "JPEG")
+        with Image.open(image_path) as img:
+            img.thumbnail((RESIZE_MAX_PX, RESIZE_MAX_PX))
+            img.save(temp_thumb, "JPEG")
 
         # AI Request
-        response = client.models.generate_content(
-            model=model_to_use,
-            contents=[Image.open(temp_thumb), PROMPT]
-        )
+        with Image.open(temp_thumb) as thumb:  # closed so Windows can delete it below
+            response = generate(client, [thumb, PROMPT])
 
         # Parse JSON
         raw_text = response.text
@@ -94,11 +98,8 @@ def process_image(image_path, client, force_redo, model_to_use=None, is_fallback
             return "success"
         return "error"
 
-    except errors.ClientError as e:
-        if "429" in str(e) and not is_fallback:
-            return process_image(image_path, client, force_redo, BACKUP_MODEL, True)
-        return "error"
-    except Exception:
+    except Exception as e:
+        tqdm.write(f"[!] {image_path.name} was not tagged: {e}")
         return "error"
     finally:
         if temp_thumb.exists():
@@ -126,18 +127,7 @@ def main():
 
     client = genai.Client(api_key=key_file.read_text().strip())
 
-    # 2. Pre-Check Models
-    available = [m.split('/')[-1] for m in get_available_models(client)]
-    global PRIMARY_MODEL
-    if PRIMARY_MODEL not in available:
-        if BACKUP_MODEL in available:
-            print(f"Switching to backup: {BACKUP_MODEL}")
-            PRIMARY_MODEL = BACKUP_MODEL
-        else:
-            print(f"Error: No access to {PRIMARY_MODEL}. Available: {available}")
-            return
-
-    # 3. Gather Files
+    # 2. Gather Files
     input_path = Path(args.path)
     files = list(input_path.glob("*.jpg")) + list(input_path.glob("*.jpeg")) if input_path.is_dir() else [input_path]
 
@@ -147,18 +137,21 @@ def main():
 
     print(f"--- Processing {len(files)} images ---")
 
-    # 4. Progress Bar Loop
+    # 3. Progress Bar Loop
+    counts = {"success": 0, "skipped": 0, "error": 0}
     with tqdm(total=len(files), desc="AI Tagging", unit="img") as pbar:
         for i, f in enumerate(files):
             pbar.set_postfix_str(f"File: {f.name[:15]}")
             status = process_image(f, client, args.force)
+            counts[status] += 1
             pbar.update(1)
 
             # Delay to respect Free Tier 5 RPM limit
             if status == "success" and i < len(files) - 1:
                 time.sleep(13)
 
-    print("\nFinished!")
+    print(f"\nFinished! Tagged: {counts['success']}, "
+          f"already tagged: {counts['skipped']}, failed: {counts['error']}")
 
 
 if __name__ == "__main__":
