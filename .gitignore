@@ -5,6 +5,6 @@ adobe_credentials.txt
 shutterstock_token.txt
 shutterstock_key.txt
 shutterstock_credentials.txt
-LRTags.lrplugin/vision_key.txt
+vision_key.txt
 __pycache__/
 .venv/

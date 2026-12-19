@@ -22,12 +22,12 @@ A professional-grade automation suite for Adobe Lightroom and standalone JPEG wo
 Choose the instructions for your operating system:
 
 #### **Windows**
-1. Open the plugin folder.
+1. Open the main project folder (the one that contains `SETUP_PLUGIN.bat`).
 2. Double-click `SETUP_PLUGIN.bat`.
 
 #### **macOS**
 1. Open the **Terminal** app.
-2. Type `cd ` (with a space) and drag the plugin folder into the terminal window, then hit **Enter**.
+2. Type `cd ` (with a space) and drag the main project folder (the one that contains `setup_mac.sh`) into the terminal window, then hit **Enter**.
 3. Run these commands to give permission and install libraries:
    ```bash
    chmod +x setup_mac.sh
@@ -40,7 +40,7 @@ To get a free key:
 2. Click **"Get API key"** on the left sidebar.
 3. Click **"Create API key in new project"**.
 4. **Copy the Key:** Copy the long string of characters.
-5. Open the folder where you saved this plugin (the folder named `LR-Tags.lrplugin`).
+5. Open the folder where you saved this plugin (the folder named `LRTags.lrplugin`).
 6.  **Create a new file** inside that folder:
     * Right-click in the empty space -> **New** -> **Text Document**.
     * Rename it exactly: `vision_key.txt` (Make sure it doesn't end in `.txt.txt`).
