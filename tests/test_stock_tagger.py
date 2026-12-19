@@ -264,6 +264,63 @@ class ProviderTests(TempFolder):
             providers.GeminiProvider()
 
 
+class EditTests(TempFolder):
+    def photo(self, *keywords, title="Elephant in Masai Mara", description="In masai  mara, Kenya."):
+        path = make_photo(self.dir / "a.jpg")
+        metadata.write(path, metadata.Metadata(title, description, list(keywords)))
+        return path
+
+    def test_replace_keeps_the_place_and_everything_else(self):
+        path = self.photo("elephant", "Masai Mara", "Kenya", "big tusks")
+        picture = metadata.picture_data(path.read_bytes())
+        result = engine.edit_photo(path, engine.TagEdit("masai mara", "Amboseli"), {"elephant": engine.AI})
+        self.assertEqual(result.status, "saved")
+        self.assertEqual(result.meta, metadata.Metadata(
+            "Elephant in Amboseli", "In Amboseli, Kenya.", ["elephant", "Amboseli", "Kenya", "big tusks"]))
+        self.assertEqual(metadata.read(path), result.meta)
+        self.assertEqual(metadata.picture_data(path.read_bytes()), picture)
+        self.assertEqual((result.sources["elephant"], result.sources["Amboseli"], result.sources["Kenya"]),
+                         (engine.AI, engine.MINE, engine.EXISTING))
+
+    def test_text_stays_when_not_wanted(self):
+        path = self.photo("Masai Mara")
+        result = engine.edit_photo(path, engine.TagEdit("Masai Mara", "Amboseli", in_text=False), {})
+        self.assertEqual((result.meta.title, result.meta.keywords), ("Elephant in Masai Mara", ["Amboseli"]))
+
+    def test_only_whole_words_in_text(self):
+        path = self.photo("lion", title="Lion and lioness", description="")
+        result = engine.edit_photo(path, engine.TagEdit("lion", r"big \1 cat"), {})
+        self.assertEqual(result.meta.title, r"big \1 cat and lioness")
+
+    def test_add_and_remove(self):
+        words = ["a1", "b1", "c1", "d1", "e1", "f1", "lions"]
+        edit = engine.TagEdit(add="Kenya, lion, safari", remove="F1, missing")
+        self.assertEqual([k for k, _ in engine.edit_keywords(words, edit)],
+                         ["a1", "b1", "c1", "d1", "e1", "Kenya", "safari", "lions"])
+
+    def test_remove_works_for_other_alphabets(self):
+        self.assertEqual(engine.edit_keywords(["אריה", "lion"], engine.TagEdit(remove="אריה")), [("lion", False)])
+
+    def test_nothing_to_change_leaves_the_file_alone(self):
+        path = self.photo("elephant")
+        before = path.read_bytes()
+        self.assertEqual(engine.edit_photo(path, engine.TagEdit("zebra", "horse"), {}).status, "skipped")
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_no_tag_is_dropped_over_the_limit(self):
+        path = self.photo(*[f"word{i}x" for i in range(49)])
+        result = engine.edit_photo(path, engine.TagEdit(add="Kenya"), {})
+        self.assertEqual(len(result.meta.keywords), 50)
+        self.assertIn("More than 49", result.warnings[0])
+
+    def test_unusable_edits(self):
+        for edit in (engine.TagEdit(), engine.TagEdit(find="a"), engine.TagEdit(replace_with="a"),
+                     engine.TagEdit("a, b", "c"), engine.TagEdit(add="אריה"), engine.TagEdit(add=" , ")):
+            self.assertTrue(edit.problem(), edit)
+        for edit in (engine.TagEdit("a", "b, c"), engine.TagEdit(add="a"), engine.TagEdit(remove="אריה")):
+            self.assertEqual(edit.problem(), "")
+
+
 class PresetTests(TempFolder):
     def test_survives_restart(self):
         path = self.dir / "sub" / "settings.json"

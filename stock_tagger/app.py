@@ -4,20 +4,22 @@ import re
 import sys
 import threading
 import traceback
+from collections import Counter
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThread, QThreadPool, Signal
 from PySide6.QtGui import (QColor, QIcon, QImage, QImageReader, QKeySequence, QPixmap, QShortcut,
                            QSyntaxHighlighter, QTextCharFormat)
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QFileDialog, QFormLayout,
-                               QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
+                               QDialogButtonBox, QFileDialog,
+                               QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QSplitter,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 import engine
 import metadata
-from engine import ADD, EXISTING, MINE, REPLACE, SKIP, THEME, Settings
+from engine import ADD, EXISTING, MINE, REPLACE, SKIP, THEME, Settings, TagEdit
 from presets import Store
 from providers import FatalError, GeminiProvider
 
@@ -63,24 +65,27 @@ class Loader(QRunnable):
 
 
 class Tagger(QThread):
+    """Works through the photos. prepare() runs first and returns the work for one photo:
+    a function that takes (path, stop) and returns a Result."""
+
     started_photo = Signal(str)
     finished_photo = Signal(str, object)  # path, Result or error text
     fatal = Signal(str)
 
-    def __init__(self, paths, settings, make_provider):
+    def __init__(self, paths, prepare):
         super().__init__()
-        self.paths, self.settings, self.make_provider = paths, settings, make_provider
+        self.paths, self.prepare = paths, prepare
         self.stop = threading.Event()
 
     def run(self):
         try:
-            provider = self.make_provider()
+            work = self.prepare()
             for path in self.paths:
                 if self.stop.is_set():
                     return
                 self.started_photo.emit(path)
                 try:
-                    outcome = engine.process_photo(path, self.settings, provider, self.stop)
+                    outcome = work(path, self.stop)
                 except FatalError:
                     self.finished_photo.emit(path, "Not tagged")
                     raise
@@ -313,11 +318,64 @@ class ResultPanel(QGroupBox):
         self.count.setText(f"{len(engine.split_tags(self.keywords.toPlainText())[0])} keywords")
 
 
+class TagEditDialog(QDialog):
+    """Asks for one change to make to all ticked photos."""
+
+    def __init__(self, photo_count, known_tags, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Edit tags on ticked photos")
+        self.setMinimumWidth(460)
+
+        self.find = QComboBox(editable=True)
+        self.find.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.find.addItems(known_tags)
+        self.find.setCurrentIndex(-1)
+        self.find.lineEdit().setPlaceholderText("Choose or type a tag")
+        self.replace_with = QLineEdit(placeholderText="Amboseli")
+        self.in_text = QCheckBox("Also replace it in titles and descriptions", checked=True)
+        self.add = QLineEdit(placeholderText="Separate tags with commas")
+        self.remove = QLineEdit(placeholderText="Separate tags with commas")
+
+        swap, more = QGroupBox("Replace a tag"), QGroupBox("Add or remove tags")
+        form = QFormLayout(swap)
+        form.addRow("Old tag", self.find)
+        form.addRow("New tag", self.replace_with)
+        form.addRow(self.in_text)
+        form = QFormLayout(more)
+        form.addRow("Add", self.add)
+        form.addRow("Remove", self.remove)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        self.apply = buttons.addButton(
+            f"Change {photo_count} photo{'' if photo_count == 1 else 's'}",
+            QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("Other tags stay as they are. Gemini is not used.", wordWrap=True))
+        layout.addWidget(swap)
+        layout.addWidget(more)
+        layout.addWidget(buttons)
+
+    def edit(self):
+        return TagEdit(self.find.currentText(), self.replace_with.text(), self.in_text.isChecked(),
+                       self.add.text(), self.remove.text())
+
+    def accept(self):
+        problem = self.edit().problem()
+        if problem:
+            QMessageBox.warning(self, "Edit tags", problem)
+        else:
+            super().accept()
+
+
 class Photo:
     def __init__(self, path, item):
         self.path, self.item = path, item  # item is the first cell of its row
         self.image, self.meta, self.sources = None, None, {}
         self.status = WAITING
+        self.ticked = True  # only ticked photos are tagged
 
 
 # ---------------------------------------------------------------- main window
@@ -330,6 +388,7 @@ class Window(QMainWindow):
         self.setAcceptDrops(True)
         self.make_provider = make_provider
         self.photos, self.shown, self.worker = {}, None, None
+        self.last_edit = None  # the TagEdit of the last run, or None if it was tagging
         self.run_paths, self.pending = [], set()  # pending: not tagged yet in this run
 
         self.pool = QThreadPool()
@@ -360,9 +419,10 @@ class Window(QMainWindow):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(NOTES, QHeaderView.ResizeMode.Stretch)
-        for column, width in ((PHOTO, 250), (STATUS, 85), (COUNT, 75)):
+        for column, width in ((PHOTO, 275), (STATUS, 85), (COUNT, 75)):
             self.table.setColumnWidth(column, width)
         self.table.currentCellChanged.connect(self.selection_changed)
+        self.table.itemChanged.connect(self.tick_changed)
         QShortcut(QKeySequence.StandardKey.Delete, self.table, self.remove_selected,
                   context=Qt.ShortcutContext.WidgetShortcut)
 
@@ -376,6 +436,17 @@ class Window(QMainWindow):
         for button in (self.add_folder, self.add_files, self.clear):
             top.addWidget(button)
         top.addStretch()
+
+        self.all_ticked = QCheckBox()
+        self.all_ticked.setToolTip("Tick or untick all photos. Only ticked photos are tagged.")
+        self.all_ticked.clicked.connect(self.toggle_all)
+        self.edit_ticked = QPushButton("Edit tags on ticked photos...")
+        self.edit_ticked.setToolTip("Add, remove or replace tags on many photos, without Gemini")
+        self.edit_ticked.clicked.connect(self.edit_tags)
+        ticks = QHBoxLayout()
+        ticks.addWidget(self.all_ticked)
+        ticks.addStretch()
+        ticks.addWidget(self.edit_ticked)
 
         self.start = QPushButton("Start tagging")
         self.stop = QPushButton("Stop")
@@ -394,6 +465,7 @@ class Window(QMainWindow):
         area = QWidget()
         layout = QVBoxLayout(area)
         layout.addLayout(top)
+        layout.addLayout(ticks)
         layout.addWidget(self.table, 1)
         layout.addLayout(bottom)
         layout.addWidget(self.message)
@@ -435,6 +507,7 @@ class Window(QMainWindow):
             item.setToolTip(key)
             item.setData(Qt.ItemDataRole.UserRole, key)
             self.photos[key] = Photo(key, item)
+            item.setCheckState(Qt.CheckState.Checked)
             self.set_status(key, WAITING)
             self.pool.start(Loader(key, self.loader_signals))
             new += 1
@@ -476,6 +549,32 @@ class Window(QMainWindow):
         self.table.item(row, COUNT).setText(str(count) if count else "")
         self.table.item(row, NOTES).setText(" ".join(notes.split()))
         self.table.item(row, NOTES).setToolTip(notes)
+
+    def tick_changed(self, item):
+        if item.column() != PHOTO:
+            return
+        photo = self.photos.get(item.data(Qt.ItemDataRole.UserRole))
+        ticked = item.checkState() == Qt.CheckState.Checked
+        if photo and photo.ticked != ticked:  # the thumbnail also arrives here
+            photo.ticked = ticked
+            self.update_buttons()
+
+    def toggle_all(self):
+        tick = not all(p.ticked for p in self.photos.values())
+        self.table.blockSignals(True)
+        for photo in self.photos.values():
+            photo.ticked = tick
+            photo.item.setCheckState(Qt.CheckState.Checked if tick else Qt.CheckState.Unchecked)
+        self.table.blockSignals(False)
+        self.table.viewport().update()
+        self.update_buttons()
+
+    def lock_ticks(self, locked):
+        """Ticks cannot change during a run, because its photos are already chosen."""
+        for photo in self.photos.values():
+            flags = photo.item.flags()
+            photo.item.setFlags(flags & ~Qt.ItemFlag.ItemIsUserCheckable if locked
+                                else flags | Qt.ItemFlag.ItemIsUserCheckable)
 
     def remove_selected(self):
         if not self.worker and self.settle_edits():
@@ -560,10 +659,32 @@ class Window(QMainWindow):
     # ---- tagging
 
     def start_all(self):
-        self.run(list(self.photos))
+        self.run([p for p, photo in self.photos.items() if photo.ticked])
 
     def retry_failed(self):
-        self.run([p for p, photo in self.photos.items() if photo.status == FAILED])
+        paths = [p for p, photo in self.photos.items() if photo.ticked and photo.status == FAILED]
+        if self.last_edit:
+            self.run_edit(paths, self.last_edit)
+        else:
+            self.run(paths)
+
+    def edit_tags(self):
+        if self.worker or not self.settle_edits():
+            return
+        ticked = {p: photo for p, photo in self.photos.items() if photo.ticked}
+        tags = Counter(k for photo in ticked.values() if photo.meta for k in photo.meta.keywords)
+        dialog = TagEditDialog(len(ticked), [k for k, _ in tags.most_common()], self)
+        if dialog.exec():
+            self.run_edit(list(ticked), dialog.edit())
+
+    def run_edit(self, paths, edit):
+        if not paths or self.worker or not self.settle_edits():
+            return
+        sources = {p: dict(self.photos[p].sources) for p in paths}
+        self.last_edit = edit
+        self.skipped_means = "had nothing to change"
+        self.start_worker(paths, lambda: lambda path, _stop: engine.edit_photo(path, edit, sources[path]),
+                          "Changing tags. Each photo is saved as soon as it is done.")
 
     def run(self, paths):
         if not paths or self.worker or not self.settle_edits():
@@ -586,17 +707,27 @@ class Window(QMainWindow):
         except OSError as e:
             logging.warning("Settings not saved: %s", e)
 
+        def prepare():
+            provider = self.make_provider()
+            return lambda path, stop: engine.process_photo(path, settings, provider, stop)
+
+        self.last_edit = None
+        self.skipped_means = "skipped because they already had tags"
+        self.start_worker(paths, prepare, "Tagging. Each photo is saved as soon as it is done.")
+
+    def start_worker(self, paths, prepare, message):
         for path in paths:
             self.set_status(path, WAITING)
         self.run_paths, self.pending = paths, set(paths)
         self.progress.setMaximum(len(paths))
         self.progress.setValue(0)
-        self.message.setText("Tagging. Each photo is saved as soon as it is done.")
-        self.worker = Tagger(paths, settings, self.make_provider)
+        self.message.setText(message)
+        self.worker = Tagger(paths, prepare)
         self.worker.started_photo.connect(self.photo_started)
         self.worker.finished_photo.connect(self.photo_finished)
         self.worker.fatal.connect(self.run_failed)
         self.worker.finished.connect(self.run_finished)
+        self.lock_ticks(True)
         self.worker.start()
         self.show_photo(self.shown)
         self.update_buttons()
@@ -626,11 +757,12 @@ class Window(QMainWindow):
         stopped = self.worker.stop.is_set()
         self.worker = None
         self.pending.clear()
+        self.lock_ticks(False)
         if not self.result.dirty:
             self.show_photo(self.shown)
         states = [self.photos[p].status for p in self.run_paths]
         parts = [f"{states.count(s)} {name}" for s, name in
-                 ((SAVED, "saved"), (SKIPPED, "skipped because they already had tags"), (FAILED, "failed"))
+                 ((SAVED, "saved"), (SKIPPED, self.skipped_means), (FAILED, "failed"))
                  if states.count(s)]
         not_done = states.count(WAITING)
         if not_done:
@@ -650,8 +782,15 @@ class Window(QMainWindow):
         for button in (self.add_folder, self.add_files):
             button.setEnabled(not busy)
         self.clear.setEnabled(not busy and bool(self.photos))
-        self.start.setEnabled(not busy and bool(self.photos))
-        self.retry.setEnabled(not busy and any(p.status == FAILED for p in self.photos.values()))
+        ticked = sum(p.ticked for p in self.photos.values())
+        self.start.setEnabled(not busy and ticked > 0)
+        self.edit_ticked.setEnabled(not busy and ticked > 0)
+        self.retry.setEnabled(not busy and any(p.ticked and p.status == FAILED for p in self.photos.values()))
+        self.all_ticked.setEnabled(not busy and bool(self.photos))
+        self.all_ticked.setText(f"{ticked} of {len(self.photos)} photos ticked")
+        self.all_ticked.setCheckState(
+            Qt.CheckState.Unchecked if not ticked else
+            Qt.CheckState.Checked if ticked == len(self.photos) else Qt.CheckState.PartiallyChecked)
         self.stop.setEnabled(busy)
 
     def closeEvent(self, event):

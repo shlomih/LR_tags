@@ -95,10 +95,12 @@ A window for tagging exported JPEGs before you sell them on stock sites. It comb
 
 **Start it:** double-click `run_app.bat` in the main project folder. The first start installs the libraries and can take a few minutes. It uses the same `vision_key.txt` as the plugin (see Step 3 above).
 
-1. Add a folder or files, or drag them into the window.
+1. Add a folder or files, or drag them into the window. Untick photos you don't want to tag.
 2. Type the location and your tags, and tick the themes. You can save these settings as a preset.
 3. Press **Start tagging**. Each photo is saved as soon as it is done.
 4. Select a photo to check or correct its title, description and keywords, then press **Save changes**.
+
+**Change tags on many photos at once:** tick the photos and press **Edit tags on ticked photos**. You can replace a tag (for example "Masai Mara" with "Amboseli"), add tags or remove them. The other tags stay as they are, and Gemini is not used.
 
 Good to know:
 

@@ -109,6 +109,79 @@ def merge_keywords(mine, themed, seen_by_ai, existing, limit):
     return merged
 
 
+# ---------------------------------------------------------------- editing without AI
+
+@dataclass
+class TagEdit:
+    """One change to make to many photos. Everything it does not name stays the same."""
+    find: str = ""          # one tag
+    replace_with: str = ""  # one or more tags
+    in_text: bool = True    # also replace it in the title and description
+    add: str = ""
+    remove: str = ""
+
+    def problem(self):
+        """Why this edit cannot be used, or an empty string."""
+        if not any(t.strip(" ,;\n") for t in (self.find, self.replace_with, self.add, self.remove)):
+            return "Fill in at least one change."
+        if bool(self.find.strip()) != bool(self.replace_with.strip(" ,;\n")):
+            return "To replace a tag, fill in both the old and the new one."
+        if re.search(r"[,;\n]", self.find.strip()):
+            return "Only one tag can be replaced at a time."
+        unusable = split_tags(self.replace_with)[1] + split_tags(self.add)[1]
+        if unusable:
+            return ("These tags have no English letters, so stock sites cannot use them:\n\n"
+                    + ", ".join(unusable))
+        return ""
+
+
+def edit_keywords(keywords, edit):
+    """Returns [(keyword, is it new)]. New tags that the photo already has are left out."""
+    find = " ".join(edit.find.split()).lower()
+    remove = {" ".join(t.split()).lower() for t in re.split(r"[,;\n]", edit.remove)}
+    edited = []
+    for keyword in keywords:
+        if keyword.lower() in remove:
+            continue
+        if find and keyword.lower() == find:
+            edited += [(k, True) for k in split_tags(edit.replace_with)[0]]
+        else:
+            edited.append((keyword, False))
+    edited[LEADING:LEADING] = [(k, True) for k in split_tags(edit.add)[0]]
+
+    seen = {same_word_key(k) for k, new in edited if not new}
+    result = []
+    for keyword, new in edited:
+        key = same_word_key(keyword)
+        if not new or key not in seen:
+            seen.add(key)
+            result.append((keyword, new))
+    return result
+
+
+def edit_photo(photo_path, edit, sources):
+    """Apply a TagEdit to one photo and save it."""
+    before = metadata.read(photo_path)
+    edited = edit_keywords(before.keywords, edit)
+    title, description = before.title, before.description
+    if edit.find.strip() and edit.in_text:
+        words = r"\s+".join(map(re.escape, edit.find.split()))
+        new_words = " ".join(edit.replace_with.split()).strip(" ,;")
+        title, description = (
+            re.sub(rf"(?<!\w){words}(?!\w)", lambda _: new_words, text, flags=re.IGNORECASE)
+            for text in (title, description))
+
+    wanted = metadata.Metadata(title, description, [k for k, _ in edited])
+    now = {k: MINE if new else sources.get(k, EXISTING) for k, new in edited}
+    if wanted == before:
+        return Result("skipped", before, now, ["Nothing to change"])
+    saved = metadata.write(photo_path, wanted)
+    warnings = check(saved)
+    if (saved.title, saved.description) != (title, description):
+        warnings.append("Title or description shortened to fit")
+    return Result("saved", saved, now, warnings)
+
+
 # ---------------------------------------------------------------- the question
 
 def build_schema(settings):
