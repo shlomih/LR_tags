@@ -24,7 +24,8 @@ function provider.processRenderedPhotos(functionContext, exportContext)
 
     -- Show the failure dialog at most once per export, not once per photo
     local errorShown = false
-    local failCount = 0
+    local taggedCount = 0
+    local failedNames = {}
 
     -- Exports can run at the same time, so every photo gets its own scratch files.
     -- The address of a live table is unique inside Lightroom.
@@ -67,6 +68,7 @@ function provider.processRenderedPhotos(functionContext, exportContext)
                 shownLog = runLogPath
             end
 
+            local tagged = false
             if LrFileUtils.exists(outPath) then
                 local content = LrFileUtils.readFile(outPath)
                 local ok, data = pcall(json.decode, content)
@@ -79,6 +81,7 @@ function provider.processRenderedPhotos(functionContext, exportContext)
                             local kwObj = photo.catalog:createKeyword(kw, {}, true, nil, true)
                             photo:addKeyword(kwObj)
                         end
+                        tagged = true
                     end, { timeout = 60 }) -- wait if another export is writing to the catalog
                 end
                 LrFileUtils.delete(outPath)
@@ -86,7 +89,6 @@ function provider.processRenderedPhotos(functionContext, exportContext)
                     LrFileUtils.delete(runLogPath)
                 end
             else
-                failCount = failCount + 1
                 if not errorShown then
                     errorShown = true
                     -- Prefer the short actionable "ERROR:" line over the raw traceback
@@ -101,7 +103,38 @@ function provider.processRenderedPhotos(functionContext, exportContext)
                     )
                 end
             end
+
+            if tagged then
+                taggedCount = taggedCount + 1
+            else
+                failedNames[#failedNames + 1] = LrPathUtils.leafName(pathOrMessage)
+            end
         end
+    end
+
+    -- Tagging goes on after the JPEGs are saved, so say when it is really done.
+    -- Skipped when the error dialog above already said everything.
+    local failCount = #failedNames
+    if taggedCount > 0 or failCount > 1 or (failCount == 1 and not errorShown) then
+        local summary = "Photos tagged: " .. taggedCount
+        if failCount > 0 then
+            summary = summary .. "\nNot tagged: " .. failCount .. "\n\n"
+                .. table.concat(failedNames, "\n", 1, math.min(failCount, 15))
+            if failCount > 15 then summary = summary .. "\n..." end
+            summary = summary .. "\n\nExport these photos again to tag them."
+        end
+        -- Separate task, so the export can finish while the message is open
+        LrTasks.startAsyncTask(function()
+            if failCount > 0 then
+                LrDialogs.message("AI Tagging Finished", summary, "warning")
+            else
+                LrDialogs.messageWithDoNotShow({
+                    message = "AI Tagging Finished",
+                    info = summary,
+                    actionPrefKey = "lrtags_finished",
+                })
+            end
+        end)
     end
 end
 
