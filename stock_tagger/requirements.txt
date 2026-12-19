@@ -1,0 +1,5 @@
+PySide6-Essentials
+pyexiv2
+google-genai
+Pillow
+iptcinfo3
