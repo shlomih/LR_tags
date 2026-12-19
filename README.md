@@ -59,7 +59,7 @@ To get a free key:
 ## 🔍 Configuration & Quotas
 
 ### Model Selection
-The scripts try these models in order. If one is overloaded (`503`), rate-limited (`429`) or no longer available (`404`), the next one is used automatically:
+The scripts try these models in order. If one is overloaded (`503`), rate-limited (`429`), no longer available (`404`) or doesn't answer within 90 seconds, the next one is used automatically:
 
 1. `gemini-flash-latest` (always Google's newest Flash model)
 2. `gemini-3.6-flash`

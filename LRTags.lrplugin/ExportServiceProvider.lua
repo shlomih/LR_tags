@@ -26,30 +26,46 @@ function provider.processRenderedPhotos(functionContext, exportContext)
     local errorShown = false
     local failCount = 0
 
+    -- Exports can run at the same time, so every photo gets its own scratch files.
+    -- The address of a live table is unique inside Lightroom.
+    local runToken = {}
+    local runId = os.time() .. "_" .. string.gsub(tostring(runToken), "%W", "")
+    local tempDir = LrPathUtils.getStandardFilePath('temp')
+    local logPath = LrPathUtils.child(_PLUGIN.path, 'lrtags_debug.log')
+
     for i, rendition in exportContext:renditions() do
         local success, pathOrMessage = rendition:waitForRender()
 
         if success then
             local scriptPath = LrPathUtils.child(_PLUGIN.path, 'tagger.py')
-            local outPath    = LrPathUtils.child(_PLUGIN.path, 'tags_output.json')
-            local logPath    = LrPathUtils.child(_PLUGIN.path, 'lrtags_debug.log')
+            local scratch    = LrPathUtils.child(tempDir, "lrtags_" .. runId .. "_" .. i)
+            local outPath    = scratch .. ".json"
+            local runLogPath = scratch .. ".log"
 
             -- Construct command. Mac uses direct execution; Windows needs cmd /C and extra quotes.
             local cmd
             if isWin then
                 -- Windows: Wrapped in extra quotes for space handling in paths
                 cmd = string.format('cmd.exe /C ""%s" "%s" "%s" "%s" "%s" "%s" > "%s" 2>&1"',
-                      python, scriptPath, pathOrMessage, outPath, category, lang, logPath)
+                      python, scriptPath, pathOrMessage, outPath, category, lang, runLogPath)
             else
                 -- macOS: Direct call, redirecting output to log
                 cmd = string.format('"%s" "%s" "%s" "%s" "%s" "%s" > "%s" 2>&1',
-                      python, scriptPath, pathOrMessage, outPath, category, lang, logPath)
+                      python, scriptPath, pathOrMessage, outPath, category, lang, runLogPath)
             end
 
-            -- Remove any stale result so we never apply the previous photo's tags
-            if LrFileUtils.exists(outPath) then LrFileUtils.delete(outPath) end
-
             LrTasks.execute(cmd)
+
+            local errorLog = LrFileUtils.exists(runLogPath)
+                and LrFileUtils.readFile(runLogPath) or "No log created."
+
+            -- Keep the latest log in the plugin folder. If that file is in use,
+            -- leave this log where it is.
+            local shownLog = logPath
+            if LrFileUtils.exists(logPath) then LrFileUtils.delete(logPath) end
+            if LrFileUtils.exists(logPath) or not LrFileUtils.move(runLogPath, logPath) then
+                shownLog = runLogPath
+            end
 
             if LrFileUtils.exists(outPath) then
                 local content = LrFileUtils.readFile(outPath)
@@ -63,16 +79,16 @@ function provider.processRenderedPhotos(functionContext, exportContext)
                             local kwObj = photo.catalog:createKeyword(kw, {}, true, nil, true)
                             photo:addKeyword(kwObj)
                         end
-                    end)
+                    end, { timeout = 60 }) -- wait if another export is writing to the catalog
                 end
                 LrFileUtils.delete(outPath)
+                if shownLog == runLogPath and LrFileUtils.exists(runLogPath) then
+                    LrFileUtils.delete(runLogPath)
+                end
             else
                 failCount = failCount + 1
                 if not errorShown then
                     errorShown = true
-                    local errorLog = LrFileUtils.exists(logPath)
-                        and LrFileUtils.readFile(logPath) or "No log created."
-
                     -- Prefer the short actionable "ERROR:" line over the raw traceback
                     local short = string.match(errorLog, "ERROR: (.-)\nTraceback")
                                   or string.match(errorLog, "ERROR: (.*)")
@@ -81,7 +97,7 @@ function provider.processRenderedPhotos(functionContext, exportContext)
 
                     LrDialogs.message(
                         "AI Tagging Failed",
-                        short .. "\n\nFull details: " .. logPath
+                        short .. "\n\nFull details: " .. shownLog
                     )
                 end
             end

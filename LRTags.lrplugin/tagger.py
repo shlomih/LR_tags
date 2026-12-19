@@ -1,5 +1,6 @@
 import sys, os, io, json, logging, time, tempfile
 from pathlib import Path
+import httpx
 from google import genai
 from google.genai import errors as genai_errors
 from PIL import Image
@@ -17,13 +18,17 @@ logging.getLogger("iptcinfo").setLevel(logging.ERROR)
 logger = logging.getLogger("lrtags")
 
 # Tried in order; falls through on 404 (model gone), 429 (rate limit)
-# or 5xx (model overloaded). The "-latest" names track Google's newest release.
+# or 5xx (model overloaded), or no answer in time. The "-latest" names track Google's newest release.
 MODELS = [
     "gemini-flash-latest",
     "gemini-3.6-flash",
     "gemini-flash-lite-latest",
     "gemini-2.5-flash-lite",
 ]
+# Without a limit the Gemini SDK waits forever when Google never answers
+REQUEST_TIMEOUT_MS = 90_000
+# Errors worth trying the next model for: API errors, timeouts, dropped connections
+MODEL_ERRORS = (genai_errors.APIError, httpx.TransportError)
 RESIZE_MAX_PX = 1024
 NUM_KEYWORDS = 45
 
@@ -56,6 +61,10 @@ def load_api_key():
     return api_key
 
 
+def make_client(api_key):
+    return genai.Client(api_key=api_key, http_options={"timeout": REQUEST_TIMEOUT_MS})
+
+
 def make_thumb(image_path, dest):
     with Image.open(image_path) as img:
         img = img.convert("RGB")
@@ -83,7 +92,7 @@ def call_gemini(client, thumb_path, lang_code):
                     contents=[thumb, prompt],
                     config={"response_mime_type": "application/json"},
                 )
-            except genai_errors.APIError as e:  # 4xx and 5xx
+            except MODEL_ERRORS as e:
                 msg = str(e)
                 # An invalid key will never succeed on another model - stop now.
                 if "API_KEY_INVALID" in msg or "API key not valid" in msg:
@@ -158,7 +167,7 @@ def main():
 
     exit_code = 0
     try:
-        client = genai.Client(api_key=load_api_key())
+        client = make_client(load_api_key())
 
         logger.info(f"Creating temp thumb for {image_path}...")
         make_thumb(image_path, temp_thumb)
