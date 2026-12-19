@@ -12,7 +12,7 @@ else:
     api_key = key_file.read_text(encoding="utf-8").strip()
 
     # New SDK uses a Client object
-    client = genai.Client(api_key=api_key)
+    client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
 
     print("--- Models Available for Your API Key ---")
     try:
