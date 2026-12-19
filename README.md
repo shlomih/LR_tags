@@ -105,7 +105,7 @@ A window for tagging exported JPEGs before you sell them on stock sites. It comb
 Good to know:
 
 * **Tag one place at a time.** The location is added to every photo in the list. If the AI recognises a landmark, a note asks you to check the location, but it does not notice every mistake.
-* **Photos that already have tags are skipped** unless you choose to add to their tags or replace them.
+* **Photos that already have tags:** when you press **Start tagging**, the app asks whether to replace their tags, add to them or skip those photos.
 * Only the tags in the JPEG change. The picture itself and your Lightroom catalog stay the same.
 * Check the keywords before you upload, especially for Getty/iStock, where you cannot change them after a photo is accepted.
 * **Privacy:** Gemini receives a small copy of each photo. On Google's free plan, Google may use what you send to improve its products. On the paid plan it does not.

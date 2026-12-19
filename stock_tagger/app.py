@@ -5,6 +5,7 @@ import sys
 import threading
 import traceback
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThread, QThreadPool, Signal
@@ -157,11 +158,6 @@ class SettingsPanel(QGroupBox):
 
         self.per_theme = QSpinBox(minimum=1, maximum=15)
         self.limit = QSpinBox(minimum=engine.MIN_KEYWORDS, maximum=engine.MAX_KEYWORDS)
-        self.existing = QComboBox()
-        self.existing.addItem("Skip them", SKIP)
-        self.existing.addItem("Add to their tags", ADD)
-        self.existing.addItem("Replace their tags", REPLACE)
-        self.existing.setToolTip("Adding keeps an existing title and description")
 
         form = QFormLayout(self)
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
@@ -172,7 +168,6 @@ class SettingsPanel(QGroupBox):
         form.addRow(theme_row)
         form.addRow("Tags per theme (at most)", self.per_theme)
         form.addRow("Keywords per photo (at most)", self.limit)
-        form.addRow("Photos that already have tags", self.existing)
 
         for theme in THEMES + store.custom_themes:
             self._theme_item(theme)
@@ -184,7 +179,7 @@ class SettingsPanel(QGroupBox):
         checked = [self.themes.item(i).text() for i in range(self.themes.count())
                    if self.themes.item(i).checkState() == Qt.CheckState.Checked]
         return Settings(self.location.text().strip(), self.my_tags.toPlainText().strip(), checked,
-                        self.per_theme.value(), self.limit.value(), self.existing.currentData())
+                        self.per_theme.value(), self.limit.value())
 
     def set(self, settings):
         self.location.setText(settings.location)
@@ -197,7 +192,6 @@ class SettingsPanel(QGroupBox):
                                else Qt.CheckState.Unchecked)
         self.per_theme.setValue(settings.tags_per_theme)
         self.limit.setValue(settings.max_keywords)
-        self.existing.setCurrentIndex(max(0, self.existing.findData(settings.existing)))
 
     def add_theme(self):
         name = " ".join(self.new_theme.text().split())
@@ -388,6 +382,7 @@ class Window(QMainWindow):
         self.setAcceptDrops(True)
         self.make_provider = make_provider
         self.photos, self.shown, self.worker = {}, None, None
+        self.last_existing = None  # what the last run did with photos that had tags
         self.last_edit = None  # the TagEdit of the last run, or None if it was tagging
         self.run_paths, self.pending = [], set()  # pending: not tagged yet in this run
 
@@ -666,7 +661,7 @@ class Window(QMainWindow):
         if self.last_edit:
             self.run_edit(paths, self.last_edit)
         else:
-            self.run(paths)
+            self.run(paths, self.last_existing)
 
     def edit_tags(self):
         if self.worker or not self.settle_edits():
@@ -686,7 +681,26 @@ class Window(QMainWindow):
         self.start_worker(paths, lambda: lambda path, _stop: engine.edit_photo(path, edit, sources[path]),
                           "Changing tags. Each photo is saved as soon as it is done.")
 
-    def run(self, paths):
+    def ask_existing(self, tagged, unread, total):
+        """What to do with photos that already have tags. Returns None to cancel."""
+        box = QMessageBox(QMessageBox.Icon.Question, "Photos with tags", (
+            f"{tagged} of {total} ticked photos already have tags"
+            + (f", and {unread} are still being read" if unread else "")
+            + ". What should happen to them?"), parent=self)
+        skip_possible = tagged < total
+        box.setInformativeText(
+            "Replace: write a new title, description and keywords. The old ones are lost.\n\n"
+            "Add: keep everything and add new tags up to the keyword limit."
+            + ("\n\nSkip: leave them as they are and tag only the others." if skip_possible else ""))
+        role = QMessageBox.ButtonRole.ActionRole
+        choices = {box.addButton("Replace", role): REPLACE, box.addButton("Add", role): ADD}
+        if skip_possible:
+            choices[box.addButton("Skip", role)] = SKIP
+        box.setDefaultButton(box.addButton(QMessageBox.StandardButton.Cancel))
+        box.exec()
+        return choices.get(box.clickedButton())
+
+    def run(self, paths, existing=None):
         if not paths or self.worker or not self.settle_edits():
             return
         settings = self.settings.get()
@@ -697,11 +711,11 @@ class Window(QMainWindow):
             return
         tagged = sum(1 for p in paths if self.photos[p].meta and self.photos[p].meta.keywords)
         unread = sum(1 for p in paths if not self.photos[p].meta and self.photos[p].status == WAITING)
-        if settings.existing == REPLACE and (tagged or unread) and QMessageBox.question(
-                self, "Replace tags", f"{tagged} of these photos already have tags"
-                + (f", and {unread} are still being read" if unread else "")
-                + ". Replace their title, description and keywords?") != QMessageBox.StandardButton.Yes:
-            return
+        if existing is None and (tagged or unread):
+            existing = self.ask_existing(tagged, unread, len(paths))
+            if existing is None:
+                return
+        settings = replace(settings, existing=existing or SKIP)
         try:
             self.settings.remember()
         except OSError as e:
@@ -711,7 +725,7 @@ class Window(QMainWindow):
             provider = self.make_provider()
             return lambda path, stop: engine.process_photo(path, settings, provider, stop)
 
-        self.last_edit = None
+        self.last_edit, self.last_existing = None, existing
         self.skipped_means = "skipped because they already had tags"
         self.start_worker(paths, prepare, "Tagging. Each photo is saved as soon as it is done.")
 
