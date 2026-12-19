@@ -11,6 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_stock_tagger import TempFolder, answer, make_photo  # noqa: E402
 
+from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 import app  # noqa: E402
@@ -232,6 +233,83 @@ class WindowTests(TempFolder):
         self.win.start.click()
         self.assertIsNone(self.win.worker)
         self.assertIn("קניה", self.questions[0])
+
+    def tick(self, row, on):
+        self.win.table.item(row, app.PHOTO).setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+
+    def test_only_ticked_photos_are_tagged(self):
+        self.load()
+        self.assertEqual(self.win.all_ticked.checkState(), Qt.CheckState.Checked)
+        self.tick(1, False)
+        self.assertEqual(self.win.all_ticked.checkState(), Qt.CheckState.PartiallyChecked)
+        self.assertIn("2 of 3", self.win.all_ticked.text())
+        before = (self.photos / "b.JPG").read_bytes()
+        self.win.start.click()
+        checkable = Qt.ItemFlag.ItemIsUserCheckable
+        self.assertFalse(self.win.table.item(0, app.PHOTO).flags() & checkable)
+        self.assertFalse(self.win.all_ticked.isEnabled())
+        self.finish(2)
+        self.assertEqual(self.column(app.STATUS), ["Saved", "Waiting", "Saved"])
+        self.assertEqual(self.win.message.text(), "Finished: 2 saved.")
+        self.assertEqual((self.photos / "b.JPG").read_bytes(), before)
+        self.assertTrue(self.win.table.item(0, app.PHOTO).flags() & checkable)
+
+    def edit(self, **fields):
+        """Press the button, fill in the dialog and accept it."""
+        def fill(dialog):
+            self.suggested = [dialog.find.itemText(i) for i in range(dialog.find.count())]
+            self.apply_text = dialog.apply.text()
+            for name, value in fields.items():
+                box = getattr(dialog, name)
+                box.setEditText(value) if name == "find" else box.setText(value)
+            dialog.accept()
+            return dialog.result()
+        with mock.patch.object(app.TagEditDialog, "exec", fill, create=True):
+            self.win.edit_ticked.click()
+
+    def test_edit_tags_on_ticked_photos(self):
+        for name in ("a.jpg", "b.JPG", "c.jpeg"):
+            metadata.write(self.photos / name, Metadata("In Masai Mara", "x", ["lion", "Masai Mara"]))
+        metadata.write(self.photos / "c.jpeg", Metadata("Zebra", "x", ["lion"]))
+        self.load()
+        self.tick(1, False)
+        self.edit(find="Masai Mara", replace_with="Amboseli")
+        self.wait(lambda: self.win.worker is None)
+        self.assertEqual((self.suggested[0], self.apply_text), ("lion", "Change 2 photos"))
+        self.assertEqual(self.column(app.STATUS), ["Saved", "Has tags", "Skipped"])
+        self.assertEqual(self.win.message.text(), "Finished: 1 saved, 1 had nothing to change.")
+        self.assertEqual(metadata.read(self.photos / "a.jpg").keywords, ["lion", "Amboseli"])
+        self.assertEqual(metadata.read(self.photos / "b.JPG").keywords, ["lion", "Masai Mara"])
+        self.assertEqual(self.win.result.title.text(), "In Amboseli")
+
+    def test_unusable_edit_changes_nothing(self):
+        self.load()
+        self.edit(find="lion")
+        self.assertIsNone(self.win.worker)
+        self.assertIn("both the old and the new", self.questions[0])
+
+    def test_retry_repeats_the_edit_and_not_the_tagging(self):
+        self.load()
+        with mock.patch.object(app.engine.metadata, "write", side_effect=OSError("locked")):
+            self.edit(add="Kenya")
+            self.wait(lambda: self.win.worker is None)
+        self.assertEqual(self.column(app.STATUS), ["Failed"] * 3)
+        self.win.retry.click()
+        self.wait(lambda: self.win.worker is None)  # tagging would wait for the AI
+        self.assertEqual(self.column(app.STATUS), ["Saved"] * 3)
+        self.assertEqual(metadata.read(self.photos / "a.jpg").keywords, ["Kenya"])
+
+    def test_tick_and_untick_all(self):
+        self.load()
+        self.tick(0, False)
+        ticks = lambda: [p.ticked for p in self.win.photos.values()]
+        self.win.all_ticked.click()  # some ticked: tick the rest
+        self.assertEqual((ticks(), self.win.all_ticked.checkState()), ([True] * 3, Qt.CheckState.Checked))
+        self.win.all_ticked.click()
+        self.assertEqual((ticks(), self.win.all_ticked.checkState()), ([False] * 3, Qt.CheckState.Unchecked))
+        self.assertFalse(self.win.start.isEnabled())
+        self.win.all_ticked.click()
+        self.assertTrue(self.win.start.isEnabled())
 
     def test_remove_and_clear(self):
         self.load()
