@@ -86,7 +86,29 @@ The Gemini Free Tier has specific limits. If one model's limit is exceeded, the 
    * **Mac Users:** If the plugin cannot find Python, type `which python3` in Terminal and paste that path into the **Python Path** field in the Plug-in Manager.
    * **When are the tags ready?** Lightroom saves the JPEGs first and tags them afterwards. An "AI Tagging Finished" message appears when tagging is done and lists any photos that were not tagged.
 
-### 2. Batch Tagging (Terminal/CMD)
+### 2. Stock Tagger (Windows app)
+A window for tagging exported JPEGs before you sell them on stock sites. It combines three kinds of tags and also writes a title and a description:
+
+* **Your tags:** the location and any free text, added to every photo in the list.
+* **AI tags:** what Gemini sees in the photo.
+* **Theme tags:** ideas such as *Leadership*, added only to photos they fit. A lion can get "leader"; a small bird gets nothing.
+
+**Start it:** double-click `run_app.bat` in the main project folder. The first start installs the libraries and can take a few minutes. It uses the same `vision_key.txt` as the plugin (see Step 3 above).
+
+1. Add a folder or files, or drag them into the window.
+2. Type the location and your tags, and tick the themes. You can save these settings as a preset.
+3. Press **Start tagging**. Each photo is saved as soon as it is done.
+4. Select a photo to check or correct its title, description and keywords, then press **Save changes**.
+
+Good to know:
+
+* **Tag one place at a time.** The location is added to every photo in the list. If the AI recognises a landmark, a note asks you to check the location, but it does not notice every mistake.
+* **Photos that already have tags are skipped** unless you choose to add to their tags or replace them.
+* Only the tags in the JPEG change. The picture itself and your Lightroom catalog stay the same.
+* Check the keywords before you upload, especially for Getty/iStock, where you cannot change them after a photo is accepted.
+* **Privacy:** Gemini receives a small copy of each photo. On Google's free plan, Google may use what you send to improve its products. On the paid plan it does not.
+
+### 3. Batch Tagging (Terminal/CMD)
 Use this to tag entire folders of existing photos at once. Photos that already have keywords are skipped unless you add `--force`.
 
 Open a terminal in the `LRTags.lrplugin` folder and run:
@@ -106,7 +128,7 @@ powershell -ExecutionPolicy Bypass -File .\run_script.ps1 -Path "<path to your e
 ```
 If you leave out `-Path`, it asks for the folder. Add `-Force` to redo photos that already have keywords.
 
-### 3. Uploading to Stock
+### 4. Uploading to Stock
 Once your photos are tagged, you can upload them to Shutterstock and Adobe Stock simultaneously using the FTP utility.
 
 #### A. Prepare Credential Files

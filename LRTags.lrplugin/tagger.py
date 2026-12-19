@@ -1,6 +1,5 @@
-import sys, os, io, json, logging, time, tempfile
+import sys, os, io, json, logging, time, tempfile, importlib
 from pathlib import Path
-import httpx
 from google import genai
 from google.genai import errors as genai_errors
 from PIL import Image
@@ -29,7 +28,13 @@ MODELS = [
 # Without a limit the Gemini SDK waits forever when Google never answers
 REQUEST_TIMEOUT_MS = 90_000
 # Errors worth trying the next model for: API errors, timeouts, dropped connections
-MODEL_ERRORS = (genai_errors.APIError, httpx.TransportError)
+MODEL_ERRORS = [genai_errors.APIError]
+for _name in ("httpx", "httpx2"):  # google-genai uses one or the other, depending on its version
+    try:
+        MODEL_ERRORS.append(importlib.import_module(_name).TransportError)
+    except ImportError:
+        pass
+MODEL_ERRORS = tuple(MODEL_ERRORS)
 # Spell out the answer format: the Lite models sometimes return a list otherwise
 JSON_CONFIG = {
     "response_mime_type": "application/json",
@@ -45,6 +50,10 @@ JSON_CONFIG = {
 }
 RESIZE_MAX_PX = 1024
 NUM_KEYWORDS = 45
+
+
+class FatalGeminiError(RuntimeError):
+    """A key or permission problem: every photo would fail the same way."""
 
 
 def load_api_key():
@@ -76,7 +85,7 @@ def load_api_key():
 
 
 def make_client(api_key):
-    return genai.Client(api_key=api_key, http_options={"timeout": REQUEST_TIMEOUT_MS})
+    return genai.Client(api_key=api_key, http_options={"api_version": "v1beta", "timeout": REQUEST_TIMEOUT_MS})
 
 
 def make_thumb(image_path, dest):
@@ -96,6 +105,11 @@ def call_gemini(client, thumb_path, lang_code):
         f"Write keywords and description in this language: {lang_code}"
     )
 
+    return ask_gemini(client, thumb_path, prompt, JSON_CONFIG)
+
+
+def ask_gemini(client, thumb_path, prompt, config):
+    """Ask each model in turn and return the first answer."""
     with Image.open(thumb_path) as thumb:
         last_err = None
         for model in MODELS:
@@ -104,13 +118,13 @@ def call_gemini(client, thumb_path, lang_code):
                 return client.models.generate_content(
                     model=model,
                     contents=[thumb, prompt],
-                    config=JSON_CONFIG,
+                    config=config,
                 )
             except MODEL_ERRORS as e:
                 msg = str(e)
                 # An invalid key will never succeed on another model - stop now.
                 if "API_KEY_INVALID" in msg or "API key not valid" in msg:
-                    raise RuntimeError(
+                    raise FatalGeminiError(
                         "Google rejected the API key (API_KEY_INVALID).\n"
                         "The key in LRTags.lrplugin\\vision_key.txt is expired, deleted "
                         "or restricted.\n"
@@ -118,13 +132,13 @@ def call_gemini(client, thumb_path, lang_code):
                         "paste it into vision_key.txt (key only, no quotes, no spaces)."
                     ) from None
                 if "PERMISSION_DENIED" in msg or "SERVICE_DISABLED" in msg:
-                    raise RuntimeError(
+                    raise FatalGeminiError(
                         "The key is valid but the Generative Language API is not enabled "
                         "for its project, or the key has API/IP restrictions."
                     ) from None
                 last_err = e
                 logger.info(f"  {model} failed ({msg[:120]}), trying next model...")
-        raise RuntimeError(f"All models failed. Last error: {last_err}")
+        raise RuntimeError(f"All models failed. Last error: {last_err}") from last_err
 
 
 def parse_result(raw_text):
