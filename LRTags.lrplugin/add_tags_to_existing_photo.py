@@ -1,6 +1,5 @@
 import sys
 import os
-import json
 import time
 import argparse
 import logging
@@ -9,8 +8,8 @@ from PIL import Image
 from iptcinfo3 import IPTCInfo
 from tqdm import tqdm
 
-# Shared with the Lightroom plugin: model list (tried in order), time limit, errors
-from tagger import MODELS, MODEL_ERRORS, make_client
+# Shared with the Lightroom plugin: model list (tried in order), time limit, answer format
+from tagger import JSON_CONFIG, MODELS, MODEL_ERRORS, make_client, parse_result
 
 # Silence noisy metadata logs (tagger.py turns on INFO logging when imported)
 logging.getLogger().setLevel(logging.WARNING)
@@ -31,7 +30,7 @@ def generate(client, contents):
     last_err = None
     for model in MODELS:
         try:
-            return client.models.generate_content(model=model, contents=contents)
+            return client.models.generate_content(model=model, contents=contents, config=JSON_CONFIG)
         except MODEL_ERRORS as e:
             msg = str(e)
             # A bad key fails on every model and every photo - stop the whole run.
@@ -87,10 +86,7 @@ def process_image(image_path, client, force_redo):
             response = generate(client, [thumb, PROMPT])
 
         # Parse JSON
-        raw_text = response.text
-        if "```json" in raw_text:
-            raw_text = raw_text.split("```json")[1].split("```")[0]
-        data = json.loads(raw_text.strip())
+        data = parse_result(response.text)
 
         # Save Tags
         if write_metadata(image_path, data['keywords'], data['description']):

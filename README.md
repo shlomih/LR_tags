@@ -4,7 +4,7 @@ A professional-grade automation suite for Adobe Lightroom and standalone JPEG wo
 
 ## 🚀 Key Features
 
-* **AI Vision Intelligence:** Uses Google's latest **Gemini Flash** model to generate 45 high-quality keywords and a concise description.
+* **AI Vision Intelligence:** Uses Google's **Gemini Flash** models to generate 45 high-quality keywords and a concise description.
 * **Editorial Detection:** Automatically identifies brand logos, trademarks, and landmarks.
 * **Progress Tracking:** Real-time progress bars for batch tagging and uploading.
 * **Multi-Language Support:** Generate metadata in **English, Hebrew, Spanish, or German**.
@@ -61,10 +61,10 @@ To get a free key:
 ### Model Selection
 The scripts try these models in order. If one is overloaded (`503`), rate-limited (`429`), no longer available (`404`) or doesn't answer within 90 seconds, the next one is used automatically:
 
-1. `gemini-flash-latest` (always Google's newest Flash model)
-2. `gemini-3.6-flash`
-3. `gemini-flash-lite-latest` (always Google's newest Flash-Lite model, usually much faster)
-4. `gemini-2.5-flash-lite`
+1. `gemini-flash-lite-latest` (always Google's newest Flash-Lite model, usually the fastest)
+2. `gemini-2.5-flash-lite`
+3. `gemini-3.6-flash` (bigger and slower)
+4. `gemini-flash-latest` (always Google's newest Flash model, bigger and slower)
 
 * **Check your availability:** Open a terminal in the `LRTags.lrplugin` folder and run `python list_models.py`. This script will list every model name that your specific API key is authorized to use.
 
@@ -74,7 +74,7 @@ The Gemini Free Tier has specific limits. If one model's limit is exceeded, the 
 * **Verify your Quota:** Visit your [AI Studio Rate Limits](https://aistudio.google.com/app/plan_and_billing). 
 * **RPM (Requests Per Minute):** Our scripts use a 13-second delay to stay under the 5 RPM limit.
 * **RPD (Requests Per Day):** Limits vary by region but usually allow for 20–100 images per day.
-* **Switching Models:** To use a different model, or to put a faster one first, edit the `MODELS` list at the top of `tagger.py`. Lightroom exports and batch tagging both use this list.
+* **Switching Models:** To use a different model, or to put a bigger one first, edit the `MODELS` list at the top of `tagger.py`. Lightroom exports and batch tagging both use this list.
 
 ---
 
@@ -84,6 +84,7 @@ The Gemini Free Tier has specific limits. If one model's limit is exceeded, the 
    * In Lightroom, go to **File > Plug-in Manager**.
    * Click **Add** and select `LRTags.lrplugin`.
    * **Mac Users:** If the plugin cannot find Python, type `which python3` in Terminal and paste that path into the **Python Path** field in the Plug-in Manager.
+   * **When are the tags ready?** Lightroom saves the JPEGs first and tags them afterwards. An "AI Tagging Finished" message appears when tagging is done and lists any photos that were not tagged.
 
 ### 2. Batch Tagging (Terminal/CMD)
 Use this to tag entire folders of existing photos at once. Photos that already have keywords are skipped unless you add `--force`.

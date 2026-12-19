@@ -19,16 +19,30 @@ logger = logging.getLogger("lrtags")
 
 # Tried in order; falls through on 404 (model gone), 429 (rate limit)
 # or 5xx (model overloaded), or no answer in time. The "-latest" names track Google's newest release.
+# The two fast Lite models come first; the bigger ones can take a minute or more.
 MODELS = [
-    "gemini-flash-latest",
-    "gemini-3.6-flash",
     "gemini-flash-lite-latest",
     "gemini-2.5-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-flash-latest",
 ]
 # Without a limit the Gemini SDK waits forever when Google never answers
 REQUEST_TIMEOUT_MS = 90_000
 # Errors worth trying the next model for: API errors, timeouts, dropped connections
 MODEL_ERRORS = (genai_errors.APIError, httpx.TransportError)
+# Spell out the answer format: the Lite models sometimes return a list otherwise
+JSON_CONFIG = {
+    "response_mime_type": "application/json",
+    "response_schema": {
+        "type": "OBJECT",
+        "properties": {
+            "keywords": {"type": "ARRAY", "items": {"type": "STRING"}},
+            "description": {"type": "STRING"},
+            "is_editorial": {"type": "BOOLEAN"},
+        },
+        "required": ["keywords", "description"],
+    },
+}
 RESIZE_MAX_PX = 1024
 NUM_KEYWORDS = 45
 
@@ -90,7 +104,7 @@ def call_gemini(client, thumb_path, lang_code):
                 return client.models.generate_content(
                     model=model,
                     contents=[thumb, prompt],
-                    config={"response_mime_type": "application/json"},
+                    config=JSON_CONFIG,
                 )
             except MODEL_ERRORS as e:
                 msg = str(e)
@@ -122,10 +136,15 @@ def parse_result(raw_text):
             p = p.strip()
             if p.startswith("json"):
                 p = p[4:].strip()
-            if p.startswith("{"):
+            if p.startswith(("{", "[")):
                 text = p
                 break
-    return json.loads(text)
+    result = json.loads(text)
+    if isinstance(result, list) and len(result) == 1:
+        result = result[0]  # [{...}] instead of {...}
+    if not isinstance(result, dict):
+        raise RuntimeError(f"Unexpected answer from the model: {text[:300]}")
+    return result
 
 
 def write_metadata_to_jpeg(file_path, keywords, description, is_editorial):
