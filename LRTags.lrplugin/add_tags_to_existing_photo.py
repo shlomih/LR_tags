@@ -5,13 +5,12 @@ import time
 import argparse
 import logging
 from pathlib import Path
-from google import genai
-from google.genai import errors
 from PIL import Image
 from iptcinfo3 import IPTCInfo
 from tqdm import tqdm
 
-from tagger import MODELS  # one shared model list, tried in order
+# Shared with the Lightroom plugin: model list (tried in order), time limit, errors
+from tagger import MODELS, MODEL_ERRORS, make_client
 
 # Silence noisy metadata logs (tagger.py turns on INFO logging when imported)
 logging.getLogger().setLevel(logging.WARNING)
@@ -28,12 +27,12 @@ Do not return anything except the JSON."""
 
 
 def generate(client, contents):
-    """Ask each model in turn; move on if one is missing, rate-limited or overloaded."""
+    """Ask each model in turn; move on if one is missing, rate-limited, overloaded or silent."""
     last_err = None
     for model in MODELS:
         try:
             return client.models.generate_content(model=model, contents=contents)
-        except errors.APIError as e:  # 4xx and 5xx
+        except MODEL_ERRORS as e:
             msg = str(e)
             # A bad key fails on every model and every photo - stop the whole run.
             if "API_KEY_INVALID" in msg or "API key not valid" in msg:
@@ -125,7 +124,7 @@ def main():
         print("Error: vision_key.txt not found.")
         return
 
-    client = genai.Client(api_key=key_file.read_text().strip())
+    client = make_client(key_file.read_text().strip())
 
     # 2. Gather Files
     input_path = Path(args.path)
