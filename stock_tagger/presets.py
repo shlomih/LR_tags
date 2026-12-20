@@ -11,12 +11,13 @@ from paths import default_path
 class Store:
     def __init__(self, path=None):
         self.path = Path(path) if path else default_path()
-        self.presets, self.last, self.custom_themes = {}, Settings(), []
+        self.presets, self.last, self.custom_themes, self.known_words = {}, Settings(), [], []
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
             self.presets = {str(n): _settings(v) for n, v in data.get("presets", {}).items()}
             self.last = _settings(data.get("last", {}))
             self.custom_themes = [str(t) for t in data.get("custom_themes", [])]
+            self.known_words = [str(w) for w in data.get("known_words", [])]
         except FileNotFoundError:
             pass
         except (ValueError, AttributeError, TypeError, OSError):
@@ -32,6 +33,7 @@ class Store:
             "presets": {n: asdict(s) for n, s in self.presets.items()},
             "last": asdict(self.last),
             "custom_themes": self.custom_themes,
+            "known_words": self.known_words,  # spellings you chose to keep
         }
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")

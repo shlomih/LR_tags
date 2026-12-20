@@ -1,4 +1,5 @@
 """Stock Tagger: adds titles, descriptions and keywords to exported photos."""
+import html
 import logging
 import re
 import sys
@@ -24,7 +25,8 @@ import engine
 import keystore
 import metadata
 import providers
-from engine import ADD, EXISTING, MINE, REPLACE, SKIP, THEME, Settings, TagEdit
+import spelling
+from engine import ADD, EXISTING, MINE, POPULAR, REPLACE, SKIP, THEME, Settings, TagEdit
 from presets import Store
 from providers import FatalError, GeminiProvider
 from version import VERSION
@@ -34,11 +36,11 @@ THEMES = ["Leadership", "Strength", "Courage", "Family", "Teamwork", "Freedom", 
 PHOTO, STATUS, COUNT, NOTES = range(4)
 THUMB = QSize(96, 64)
 
-WAITING, WORKING, SAVED, SKIPPED, FAILED, TAGGED = (
-    "Waiting", "Working...", "Saved", "Skipped", "Failed", "Has tags")
-COLORS = {SAVED: "#2e9e5b", FAILED: "#d64545", WORKING: "#3b82d6", SKIPPED: "#8a8a8a"}
+WAITING, WORKING, SAVED, SKIPPED, FAILED, TAGGED, REVIEWED = (
+    "Waiting", "Working...", "Saved", "Skipped", "Failed", "Has tags", "Reviewed")
+COLORS = {SAVED: "#2e9e5b", FAILED: "#d64545", WORKING: "#3b82d6", SKIPPED: "#8a8a8a", REVIEWED: "#c27c0e"}
 HERE = Path(__file__).resolve().parent  # in the installed app: its _internal folder
-THEME_COLOR, MINE_COLOR = "#b45cd6", "#2e9e5b"
+THEME_COLOR, MINE_COLOR, POPULAR_COLOR = "#b45cd6", "#2e9e5b", "#d9822b"
 
 
 # ---------------------------------------------------------------- background work
@@ -119,7 +121,7 @@ class KeywordColors(QSyntaxHighlighter):
 
     def highlightBlock(self, text):
         for match in re.finditer(r"[^,;]+", text):
-            color = {THEME: THEME_COLOR, MINE: MINE_COLOR}.get(
+            color = {THEME: THEME_COLOR, MINE: MINE_COLOR, POPULAR: POPULAR_COLOR}.get(
                 self.sources.get(match.group().strip().lower()))
             if color:
                 fmt = QTextCharFormat()
@@ -162,7 +164,15 @@ class SettingsPanel(QGroupBox):
         theme_row.addWidget(self.new_theme, 1)
         theme_row.addWidget(add)
 
+        self.popular = QPlainTextEdit(placeholderText="cheetah cubs, king penguin, walrus")
+        self.popular.setToolTip("Words that sell for you, or that buyers search for often.\n"
+                                "The AI adds only the ones that fit each photo.")
+        self.popular.setFixedHeight(64)
+
         self.per_theme = QSpinBox(minimum=1, maximum=15)
+        self.phrases = QSpinBox(minimum=0, maximum=10)
+        self.phrases.setToolTip("Short phrases a buyer could type, such as \"cheetah cubs hunting\".\n"
+                                "0 turns them off.")
         self.limit = QSpinBox(minimum=engine.MIN_KEYWORDS, maximum=engine.MAX_KEYWORDS)
 
         form = QFormLayout(self)
@@ -170,9 +180,11 @@ class SettingsPanel(QGroupBox):
         form.addRow("Preset", preset_row)
         form.addRow("Location", self.location)
         form.addRow("My tags", self.my_tags)
+        form.addRow("Popular search words", self.popular)
         form.addRow("Themes", self.themes)
         form.addRow(theme_row)
         form.addRow("Tags per theme (at most)", self.per_theme)
+        form.addRow("Buyer phrases per photo (at most)", self.phrases)
         form.addRow("Keywords per photo (at most)", self.limit)
 
         for theme in THEMES + store.custom_themes:
@@ -185,7 +197,8 @@ class SettingsPanel(QGroupBox):
         checked = [self.themes.item(i).text() for i in range(self.themes.count())
                    if self.themes.item(i).checkState() == Qt.CheckState.Checked]
         return Settings(self.location.text().strip(), self.my_tags.toPlainText().strip(), checked,
-                        self.per_theme.value(), self.limit.value())
+                        self.per_theme.value(), self.limit.value(), phrases=self.phrases.value(),
+                        popular=self.popular.toPlainText().strip())
 
     def set(self, settings):
         self.location.setText(settings.location)
@@ -198,6 +211,8 @@ class SettingsPanel(QGroupBox):
                                else Qt.CheckState.Unchecked)
         self.per_theme.setValue(settings.tags_per_theme)
         self.limit.setValue(settings.max_keywords)
+        self.phrases.setValue(settings.phrases)
+        self.popular.setPlainText(settings.popular)
 
     def add_theme(self):
         name = " ".join(self.new_theme.text().split())
@@ -261,9 +276,25 @@ class ResultPanel(QGroupBox):
         self.colors = KeywordColors(self.keywords.document())
         self.count = QLabel()
         legend = QLabel(f'<span style="color:{MINE_COLOR}"><b>my tags</b></span> &nbsp; '
+                        f'<span style="color:{POPULAR_COLOR}"><b>popular</b></span> &nbsp; '
                         f'<span style="color:{THEME_COLOR}"><b>theme tags</b></span> &nbsp; AI tags')
         self.save = QPushButton("Save changes")
         self.save.clicked.connect(self.save_clicked)
+        self.copy = QPushButton("Copy keywords")
+        self.copy.setToolTip("Copies the keywords, separated by commas, to paste on a stock site")
+        self.copy.clicked.connect(self.copy_keywords)
+
+        self.review_box = QGroupBox("Review")
+        self.review_text = QLabel(wordWrap=True, textFormat=Qt.TextFormat.RichText)
+        self.review_text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.use_review = QPushButton("Use suggestions")
+        self.use_review.setToolTip("Puts the suggested title, description and keywords in the boxes above.\n"
+                                   "Check them, then press Save changes.")
+        self.use_review.clicked.connect(self.use_suggestions)
+        box = QVBoxLayout(self.review_box)
+        box.addWidget(self.review_text)
+        box.addWidget(self.use_review)
+        self.review = None
 
         layout = QVBoxLayout(self)
         layout.addWidget(self.picture)
@@ -276,14 +307,22 @@ class ResultPanel(QGroupBox):
         row.addStretch()
         row.addWidget(self.count)
         layout.addLayout(row)
-        layout.addWidget(self.save)
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.save, 1)
+        buttons.addWidget(self.copy)
+        layout.addLayout(buttons)
+        layout.addWidget(self.review_box)
 
         self.title.textChanged.connect(self._changed)
         self.description.textChanged.connect(self._changed)
         self.keywords.textChanged.connect(self._changed)
         self.show_photo(None, None, {}, False)
 
-    def show_photo(self, image, meta, sources, editable):
+    def show_photo(self, image, meta, sources, editable, review=None):
+        self.review = review
+        self.review_box.setVisible(review is not None)
+        if review is not None:
+            self.review_text.setText(describe_review(review, meta))
         self._loading = True
         self.picture.setPixmap(QPixmap.fromImage(image) if image else QPixmap())
         meta = meta or metadata.Metadata()
@@ -298,7 +337,17 @@ class ResultPanel(QGroupBox):
     def set_editable(self, editable):
         for box in (self.title, self.description, self.keywords):
             box.setReadOnly(not editable)
+        self.use_review.setEnabled(editable)
         self._update()
+
+    def use_suggestions(self):
+        proposed = self.review.proposed
+        self.title.setText(proposed.title)
+        self.description.setPlainText(proposed.description)
+        self.keywords.setPlainText(", ".join(proposed.keywords))
+
+    def copy_keywords(self):
+        QApplication.clipboard().setText(", ".join(engine.split_tags(self.keywords.toPlainText())[0]))
 
     def edited(self):
         """Returns (Metadata, tags that cannot be used)."""
@@ -315,14 +364,38 @@ class ResultPanel(QGroupBox):
 
     def _update(self):
         self.save.setEnabled(self.dirty and not self.title.isReadOnly())
-        self.count.setText(f"{len(engine.split_tags(self.keywords.toPlainText())[0])} keywords")
+        count = len(engine.split_tags(self.keywords.toPlainText())[0])
+        self.copy.setEnabled(count > 0)
+        self.count.setText(f"{count} keywords")
+
+
+def describe_review(review, meta):
+    """The review as text for the window."""
+    def words(items):
+        return ", ".join(html.escape(k) for k in items)
+    parts = []
+    if review.remove:
+        parts.append(f"<b>Remove ({len(review.remove)})</b><br>" + "<br>".join(
+            f"{html.escape(k)}" + (f" <i>({html.escape(why)})</i>" if why else "")
+            for k, why in review.remove))
+    if review.add:
+        parts.append(f"<b>Add ({len(review.add)})</b><br>{words(review.add)}")
+    if review.extra:
+        parts.append(f"<b>Also good, but over the keyword limit</b><br>{words(review.extra)}")
+    meta = meta or metadata.Metadata()
+    if review.proposed.title != meta.title:
+        parts.append(f"<b>Title</b><br>{html.escape(review.proposed.title)}")
+    if review.proposed.description != meta.description:
+        parts.append(f"<b>Description</b><br>{html.escape(review.proposed.description)}")
+    return "<br><br>".join(parts) or "The tags look right. Nothing to change."
 
 
 class TagEditDialog(QDialog):
     """Asks for one change to make to all ticked photos."""
 
-    def __init__(self, photo_count, known_tags, parent=None):
+    def __init__(self, photo_count, known_tags, parent=None, spelling_ok=None):
         super().__init__(parent)
+        self.spelling_ok = spelling_ok or (lambda _texts: True)
         self.setWindowTitle("Edit tags on ticked photos")
         self.setMinimumWidth(460)
 
@@ -363,10 +436,11 @@ class TagEditDialog(QDialog):
                        self.add.text(), self.remove.text())
 
     def accept(self):
-        problem = self.edit().problem()
+        edit = self.edit()
+        problem = edit.problem()
         if problem:
             QMessageBox.warning(self, "Edit tags", problem)
-        else:
+        elif self.spelling_ok([edit.replace_with, edit.add]):
             super().accept()
 
 
@@ -437,6 +511,7 @@ class Photo:
     def __init__(self, path, item):
         self.path, self.item = path, item  # item is the first cell of its row
         self.image, self.meta, self.sources = None, None, {}
+        self.review = None  # what the last review suggested
         self.status = WAITING
         self.ticked = True  # only ticked photos are tagged
 
@@ -451,8 +526,7 @@ class Window(QMainWindow):
         self.setAcceptDrops(True)
         self.make_provider = make_provider
         self.photos, self.shown, self.worker = {}, None, None
-        self.last_existing = None  # what the last run did with photos that had tags
-        self.last_edit = None  # the TagEdit of the last run, or None if it was tagging
+        self.last_run = None  # repeats the last run on other photos: last_run(paths)
         self.run_paths, self.pending = [], set()  # pending: not tagged yet in this run
 
         self.pool = QThreadPool()
@@ -512,9 +586,14 @@ class Window(QMainWindow):
         self.edit_ticked = QPushButton("Edit tags on ticked photos...")
         self.edit_ticked.setToolTip("Add, remove or replace tags on many photos, without Gemini")
         self.edit_ticked.clicked.connect(self.edit_tags)
+        self.review_ticked = QPushButton("Review tags...")
+        self.review_ticked.setToolTip("Gemini checks the tags the ticked photos already have:\n"
+                                      "which are wrong and which are missing. The photos are not changed.")
+        self.review_ticked.clicked.connect(self.review_tags)
         ticks = QHBoxLayout()
         ticks.addWidget(self.all_ticked)
         ticks.addStretch()
+        ticks.addWidget(self.review_ticked)
         ticks.addWidget(self.edit_ticked)
 
         self.start = QPushButton("Start tagging")
@@ -689,7 +768,7 @@ class Window(QMainWindow):
         if photo:
             self.result.setTitle(Path(path).name)
             self.result.show_photo(photo.image, photo.meta, photo.sources,
-                                   photo.meta is not None and path not in self.pending)
+                                   photo.meta is not None and path not in self.pending, photo.review)
         else:
             self.result.setTitle("Selected photo")
             self.result.show_photo(None, None, {}, False)
@@ -716,13 +795,43 @@ class Window(QMainWindow):
             QMessageBox.warning(self, "Keywords", "These keywords have no English letters, so stock "
                                 "sites cannot use them. Change or remove them first:\n\n" + ", ".join(bad))
             return False
+        before = photo.meta or metadata.Metadata()
+        typed = [k for k in meta.keywords if k.lower() not in {b.lower() for b in before.keywords}]
+        typed += [new for new, old in ((meta.title, before.title), (meta.description, before.description))
+                  if new != old]
+        if not self.spelling_ok(typed):
+            return False
         try:
             photo.meta = metadata.write(photo.path, meta)
         except Exception as e:
             QMessageBox.critical(self, "Not saved", f"{Path(photo.path).name} could not be saved:\n\n{e}")
             return False
+        photo.review = None
         self.set_status(photo.path, SAVED, ", ".join(engine.check(photo.meta)))
         self.show_photo(photo.path)
+        return True
+
+    def spelling_ok(self, texts):
+        """Asks about words that look misspelt. Returns False to go back and fix them."""
+        store = self.settings.store
+        found = spelling.suspects(texts, store.known_words)
+        if not found:
+            return True
+        box = QMessageBox(QMessageBox.Icon.Question, "Spelling", "These words may be misspelt:\n\n" + "\n".join(
+            f"{word}  (did you mean {suggestion}?)" for word, suggestion in found.items()), parent=self)
+        box.setInformativeText("Keep them if they are right, for example names. You will not be asked "
+                               "about them again.")
+        back = box.addButton("Go back and fix", QMessageBox.ButtonRole.RejectRole)
+        keep = box.addButton("Keep them", QMessageBox.ButtonRole.AcceptRole)
+        box.setDefaultButton(back)
+        box.exec()
+        if box.clickedButton() is not keep:
+            return False
+        store.known_words += [w for w in found if w not in store.known_words]
+        try:
+            store.save()
+        except OSError as e:
+            logging.warning("Settings not saved: %s", e)
         return True
 
     # ---- tagging
@@ -732,17 +841,15 @@ class Window(QMainWindow):
 
     def retry_failed(self):
         paths = [p for p, photo in self.photos.items() if photo.ticked and photo.status == FAILED]
-        if self.last_edit:
-            self.run_edit(paths, self.last_edit)
-        else:
-            self.run(paths, self.last_existing)
+        if self.last_run:
+            self.last_run(paths)
 
     def edit_tags(self):
         if self.worker or not self.settle_edits():
             return
         ticked = {p: photo for p, photo in self.photos.items() if photo.ticked}
         tags = Counter(k for photo in ticked.values() if photo.meta for k in photo.meta.keywords)
-        dialog = TagEditDialog(len(ticked), [k for k, _ in tags.most_common()], self)
+        dialog = TagEditDialog(len(ticked), [k for k, _ in tags.most_common()], self, self.spelling_ok)
         if dialog.exec():
             self.run_edit(list(ticked), dialog.edit())
 
@@ -750,7 +857,7 @@ class Window(QMainWindow):
         if not paths or self.worker or not self.settle_edits():
             return
         sources = {p: dict(self.photos[p].sources) for p in paths}
-        self.last_edit = edit
+        self.last_run = lambda again: self.run_edit(again, edit)
         self.skipped_means = "had nothing to change"
         self.start_worker(paths, lambda: lambda path, _stop: engine.edit_photo(path, edit, sources[path]),
                           "Changing tags. Each photo is saved as soon as it is done.")
@@ -774,6 +881,50 @@ class Window(QMainWindow):
         box.exec()
         return choices.get(box.clickedButton())
 
+    def review_tags(self):
+        paths = [p for p, photo in self.photos.items() if photo.ticked]
+        if not paths or self.worker or not self.settle_edits():
+            return
+        if not any(self.photos[p].meta is None or self.photos[p].meta.keywords for p in paths):
+            QMessageBox.information(self, "Review tags", "None of the ticked photos has tags yet. "
+                                    "Use Start tagging instead.")
+            return
+        self.review(paths)
+
+    def review(self, paths):
+        if not paths or self.worker or not self.settle_edits():
+            return
+        settings = self.usable_settings()
+        if settings is None:
+            return
+
+        def prepare():
+            provider = self.make_provider()
+            return lambda path, stop: engine.review_photo(path, settings, provider, stop)
+
+        self.last_run = self.review
+        self.skipped_means = "had no tags to review"
+        self.start_worker(paths, prepare, "Reviewing. The photos are not changed.")
+
+    def usable_settings(self):
+        """The settings, after asking for a key and checking the tags. None to cancel."""
+        if self.make_provider is GeminiProvider and not providers.gemini_key() and not self.enter_key():
+            return None
+        settings = self.settings.get()
+        unusable = (engine.split_tags(settings.location)[1] + engine.split_tags(settings.my_tags)[1]
+                    + engine.split_tags(settings.popular)[1])
+        if unusable:
+            QMessageBox.warning(self, "Tags", "These tags have no English letters, so stock sites "
+                                "cannot use them. Change or remove them first:\n\n" + ", ".join(unusable))
+            return None
+        if not self.spelling_ok([settings.my_tags, settings.popular]):
+            return None
+        try:
+            self.settings.remember()
+        except OSError as e:
+            logging.warning("Settings not saved: %s", e)
+        return settings
+
     def enter_key(self):
         return bool(KeyDialog(self).exec())
 
@@ -793,13 +944,8 @@ class Window(QMainWindow):
     def run(self, paths, existing=None):
         if not paths or self.worker or not self.settle_edits():
             return
-        if self.make_provider is GeminiProvider and not providers.gemini_key() and not self.enter_key():
-            return
-        settings = self.settings.get()
-        unusable = engine.split_tags(settings.location)[1] + engine.split_tags(settings.my_tags)[1]
-        if unusable:
-            QMessageBox.warning(self, "Tags", "These tags have no English letters, so stock sites "
-                                "cannot use them. Change or remove them first:\n\n" + ", ".join(unusable))
+        settings = self.usable_settings()
+        if settings is None:
             return
         tagged = sum(1 for p in paths if self.photos[p].meta and self.photos[p].meta.keywords)
         unread = sum(1 for p in paths if not self.photos[p].meta and self.photos[p].status == WAITING)
@@ -808,16 +954,12 @@ class Window(QMainWindow):
             if existing is None:
                 return
         settings = replace(settings, existing=existing or SKIP)
-        try:
-            self.settings.remember()
-        except OSError as e:
-            logging.warning("Settings not saved: %s", e)
 
         def prepare():
             provider = self.make_provider()
             return lambda path, stop: engine.process_photo(path, settings, provider, stop)
 
-        self.last_edit, self.last_existing = None, existing
+        self.last_run = lambda again: self.run(again, existing)
         self.skipped_means = "skipped because they already had tags"
         self.start_worker(paths, prepare, "Tagging. Each photo is saved as soon as it is done.")
 
@@ -847,8 +989,9 @@ class Window(QMainWindow):
         if isinstance(outcome, str):
             self.set_status(path, FAILED, outcome)
         else:
-            photo.meta, photo.sources = outcome.meta, outcome.sources
-            self.set_status(path, SAVED if outcome.status == "saved" else SKIPPED, ", ".join(outcome.warnings))
+            photo.meta, photo.sources, photo.review = outcome.meta, outcome.sources, outcome.review
+            status = {"saved": SAVED, "reviewed": REVIEWED}.get(outcome.status, SKIPPED)
+            self.set_status(path, status, ", ".join(outcome.warnings))
         self.progress.setValue(self.progress.value() + 1)
         if path == self.shown:
             self.show_photo(path)
@@ -868,12 +1011,13 @@ class Window(QMainWindow):
             self.show_photo(self.shown)
         states = [self.photos[p].status for p in self.run_paths]
         parts = [f"{states.count(s)} {name}" for s, name in
-                 ((SAVED, "saved"), (SKIPPED, self.skipped_means), (FAILED, "failed"))
+                 ((SAVED, "saved"), (REVIEWED, "reviewed"), (SKIPPED, self.skipped_means), (FAILED, "failed"))
                  if states.count(s)]
         not_done = states.count(WAITING)
         if not_done:
             parts.append(f"{not_done} not done")
-        self.message.setText(("Stopped: " if stopped or not_done else "Finished: ") + (", ".join(parts) or "nothing to do") + ".")
+        self.message.setText(("Stopped: " if stopped or not_done else "Finished: ") + (", ".join(parts) or "nothing to do") + "."
+                             + (" Select a photo to see what the review suggests." if REVIEWED in states else ""))
         self.update_buttons()
 
     def stop_tagging(self):
@@ -891,6 +1035,7 @@ class Window(QMainWindow):
         ticked = sum(p.ticked for p in self.photos.values())
         self.start.setEnabled(not busy and ticked > 0)
         self.edit_ticked.setEnabled(not busy and ticked > 0)
+        self.review_ticked.setEnabled(not busy and ticked > 0)
         self.retry.setEnabled(not busy and any(p.ticked and p.status == FAILED for p in self.photos.values()))
         self.all_ticked.setEnabled(not busy and bool(self.photos))
         self.all_ticked.setText(f"{ticked} of {len(self.photos)} photos ticked")
@@ -935,6 +1080,8 @@ def self_test(report):
             engine.make_preview(photo, preview)
             if QImageReader(str(preview)).read().isNull():
                 raise RuntimeError("The picture cannot be shown")
+        if spelling.suspects(["cheeta"]) != {"cheeta": "cheetah"}:
+            raise RuntimeError("The spelling check does not work")
         valid, reason = providers.check_key("not-a-key")
         if valid is not False:
             raise RuntimeError(f"Google: {reason}")

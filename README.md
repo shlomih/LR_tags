@@ -92,6 +92,10 @@ A window for tagging exported JPEGs before you sell them on stock sites. It comb
 * **Your tags:** the location and any free text, added to every photo in the list.
 * **AI tags:** what Gemini sees in the photo.
 * **Theme tags:** ideas such as *Leadership*, added only to photos they fit. A lion can get "leader"; a small bird gets nothing.
+* **Buyer phrases:** short phrases a buyer could type, such as "cheetah cubs hunting". Set how many per photo, or 0 for none.
+* **Popular search words:** paste words that sell for you or that buyers search for often (from your stock site's sales pages, for example). The AI adds only the ones that fit each photo.
+
+The AI is told to describe only what the photo shows: no general facts about the species, no pattern words such as "cheetah print", and no words that fit every photo, such as "photography" or "horizontal".
 
 **Start it:** double-click `run_app.bat` in the main project folder. The first start installs the libraries and can take a few minutes. It uses the same `vision_key.txt` as the plugin (see Step 3 above), unless you enter another key with **Gemini key...**.
 
@@ -99,6 +103,10 @@ A window for tagging exported JPEGs before you sell them on stock sites. It comb
 2. Type the location and your tags, and tick the themes. You can save these settings as a preset.
 3. Press **Start tagging**. Each photo is saved as soon as it is done.
 4. Select a photo to check or correct its title, description and keywords, then press **Save changes**.
+
+**Check tags you already have:** tick the photos and press **Review tags**. Gemini lists the keywords that look wrong (with a reason), the ones that are missing, and spelling mistakes in the title and description. The photos are not changed. Select a photo to see the suggestions, press **Use suggestions** and then **Save changes**. **Copy keywords** copies the keyword list, ready to paste on a stock site, for example to fix photos you have already uploaded.
+
+**Spelling:** before tagging or saving, the app checks the tags you typed and asks about words that look misspelt, such as "cheeta". Choose **Keep them** for names that are right; it will not ask about them again.
 
 **Change tags on many photos at once:** tick the photos and press **Edit tags on ticked photos**. You can replace a tag (for example "Masai Mara" with "Amboseli"), add tags or remove them. The other tags stay as they are, and Gemini is not used.
 

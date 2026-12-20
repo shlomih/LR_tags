@@ -57,7 +57,7 @@ class WindowTests(TempFolder):
         self.store = Store(self.dir / "settings.json")
         self.questions = []
         self.reply = Button.Yes
-        for kind in ("question", "warning", "critical"):
+        for kind in ("question", "warning", "critical", "information"):
             patcher = mock.patch.object(QMessageBox, kind, side_effect=self.dialog)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -259,7 +259,7 @@ class WindowTests(TempFolder):
 
     def test_presets_and_last_settings(self):
         panel = self.win.settings
-        panel.set(Settings("Kenya", "safari", ["Leadership"], 3, 40))
+        panel.set(Settings("Kenya", "safari", ["Leadership"], 3, 40, phrases=2, popular="walrus"))
         panel.new_theme.setText("Patience of a hunter")
         panel.add_theme()
         wanted = panel.get()
@@ -347,6 +347,72 @@ class WindowTests(TempFolder):
         self.wait(lambda: self.win.worker is None)  # tagging would wait for the AI
         self.assertEqual(self.column(app.STATUS), ["Saved"] * 3)
         self.assertEqual(metadata.read(self.photos / "a.jpg").keywords, ["Kenya"])
+
+    def review_reply(self):
+        return {"remove": [{"keyword": "jungle", "reason": "not shown"}], "add": ["cheetah cubs"],
+                "title": "Cheetah hunting", "description": "x"}
+
+    def test_review_suggests_and_changes_nothing(self):
+        metadata.write(self.photos / "a.jpg", Metadata("Cheeta hunting", "x", ["cheetah", "jungle", "grass"]))
+        metadata.write(self.photos / "c.jpeg", Metadata("Lion", "x", ["lion"]))
+        self.load()
+        before = {p.name: p.read_bytes() for p in self.photos.iterdir()}
+        self.win.review_ticked.click()
+        self.ai.release(self.review_reply())
+        self.ai.release({"remove": [], "add": [], "title": "Lion", "description": "x"})
+        self.wait(lambda: self.win.worker is None)
+        self.assertEqual({p.name: p.read_bytes() for p in self.photos.iterdir()}, before)
+        self.assertEqual(self.column(app.STATUS), ["Reviewed", "Skipped", "Reviewed"])
+        self.assertEqual(self.column(app.NOTES), ["1 to remove, 1 to add, text corrected", "No tags to review",
+                                                  "Tags look right"])
+        self.assertTrue(self.win.message.text().startswith("Finished: 2 reviewed, 1 had no tags to review."))
+
+        self.win.table.selectRow(0)
+        box = self.win.result
+        self.assertFalse(box.review_box.isHidden())
+        self.assertIn("jungle", box.review_text.text())
+        box.use_review.click()
+        self.assertEqual(box.keywords.toPlainText(), "cheetah, grass, cheetah cubs")
+        box.save.click()
+        self.assertEqual(metadata.read(self.photos / "a.jpg"),
+                         Metadata("Cheetah hunting", "x", ["cheetah", "grass", "cheetah cubs"]))
+        self.assertTrue(box.review_box.isHidden())
+
+    def test_review_needs_tagged_photos(self):
+        self.load()
+        self.win.review_ticked.click()
+        self.assertIsNone(self.win.worker)
+        self.assertIn("None of the ticked photos has tags", self.questions[0])
+
+    def test_copy_keywords(self):
+        self.load()
+        self.win.result.keywords.setPlainText("lion,  big cat, ")
+        self.win.result.copy.click()
+        self.assertEqual(QApplication.clipboard().text(), "lion, big cat")
+
+    def answer_spelling(self, button):
+        def click(box):
+            self.spelling_question = box.text()
+            return next(b for b in box.buttons() if b.text() == button)
+        return mock.patch.multiple(QMessageBox, exec=mock.DEFAULT, clickedButton=click)
+
+    def test_spelling_question(self):
+        self.load()
+        self.win.settings.set(Settings(my_tags="cheeta, safari"))
+        with self.answer_spelling("Go back and fix"):
+            self.win.start.click()
+        self.assertIsNone(self.win.worker)
+        self.assertIn("cheeta  (did you mean cheetah?)", self.spelling_question)
+        with self.answer_spelling("Keep them"):
+            self.win.start.click()
+        self.finish()
+        self.assertEqual(self.store.known_words, ["cheeta"])
+        self.assertEqual(Store(self.dir / "settings.json").known_words, ["cheeta"])
+        self.win.result.keywords.setPlainText("cheeta, warlus")
+        with self.answer_spelling("Go back and fix"):
+            self.win.result.save.click()  # only warlus is asked about
+        self.assertNotIn("cheeta ", self.spelling_question)
+        self.assertTrue(self.win.result.dirty)
 
     def enter_key(self, text, answer):
         """Fill in the key dialog; answer is what Google says about the key."""
