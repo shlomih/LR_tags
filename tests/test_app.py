@@ -15,8 +15,10 @@ from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 import app  # noqa: E402
+import keystore  # noqa: E402
 import metadata  # noqa: E402
-from engine import REPLACE, Settings  # noqa: E402
+import providers  # noqa: E402
+from engine import ADD, REPLACE, SKIP, Settings  # noqa: E402
 from metadata import Metadata  # noqa: E402
 from presets import Store  # noqa: E402
 from providers import FatalError  # noqa: E402
@@ -59,6 +61,9 @@ class WindowTests(TempFolder):
             patcher = mock.patch.object(QMessageBox, kind, side_effect=self.dialog)
             patcher.start()
             self.addCleanup(patcher.stop)
+        unexpected = mock.patch.object(QMessageBox, "exec", side_effect=AssertionError("unexpected dialog"))
+        unexpected.start()  # a real dialog would wait forever
+        self.addCleanup(unexpected.stop)
         self.win = app.Window(self.store, lambda: self.ai)
         self.addCleanup(self.close)  # runs before the fake dialogs are removed
 
@@ -113,7 +118,8 @@ class WindowTests(TempFolder):
         for p in self.photos.glob("*.jp*g"):
             self.assertIn("Kenya", metadata.read(p).keywords)
         # A second run skips them
-        self.win.start.click()
+        with mock.patch.object(self.win, "ask_existing", return_value=SKIP):
+            self.win.start.click()
         self.wait(lambda: self.win.worker is None)
         self.assertEqual(self.column(app.STATUS), ["Skipped"] * 3)
 
@@ -181,24 +187,67 @@ class WindowTests(TempFolder):
         self.assertTrue(self.win.result.dirty)
         self.assertEqual(self.win.result.title.text(), "Changed")
 
-    def test_replace_asks_first(self):
-        metadata.write(self.photos / "a.jpg", Metadata("Old", "Old", ["old"]))
+    def start_with_tags(self, choice, tagged=("a.jpg",)):
+        """Start while some photos have tags. Returns what the question was about."""
+        for name in tagged:
+            metadata.write(self.photos / name, Metadata("Lion", "A lion.", ["lion"]))
         self.load()
-        self.assertEqual(self.column(app.STATUS)[0], "Has tags")
-        self.win.settings.set(Settings(existing=REPLACE))
-        self.reply = Button.No
-        self.win.start.click()
-        self.assertIsNone(self.win.worker)
-        self.assertIn("1 of these photos", self.questions[0])
+        with mock.patch.object(self.win, "ask_existing", return_value=choice) as ask:
+            self.win.start.click()
+        return ask.call_args.args
 
-    def test_replace_asks_before_photos_are_read(self):
-        metadata.write(self.photos / "a.jpg", metadata.Metadata("Lion", "A lion.", ["lion"]))
-        self.win.settings.set(Settings(existing=REPLACE))
-        self.reply = Button.No
+    def test_asks_about_photos_with_tags(self):
+        self.assertEqual(self.start_with_tags(None), (1, 0, 3))
+        self.assertIsNone(self.win.worker)  # cancelled
+        self.assertEqual(self.column(app.STATUS)[0], "Has tags")
+
+    def test_replace_and_skip(self):
+        self.start_with_tags(REPLACE)
+        self.finish()
+        self.assertEqual(self.column(app.STATUS), ["Saved"] * 3)
+        self.assertEqual(metadata.read(self.photos / "a.jpg").title, "Male lion resting in the savanna")
+        with mock.patch.object(self.win, "ask_existing", return_value=SKIP):
+            self.win.start.click()
+        self.wait(lambda: self.win.worker is None)
+        self.assertEqual(self.win.message.text(), "Finished: 3 skipped because they already had tags.")
+
+    def test_add_keeps_the_title(self):
+        self.start_with_tags(ADD)
+        self.finish()
+        saved = metadata.read(self.photos / "a.jpg")
+        self.assertEqual((saved.title, saved.keywords[0]), ("Lion", "lion"))
+        self.assertGreater(len(saved.keywords), 20)
+
+    def test_retry_does_not_ask_again(self):
+        self.start_with_tags(REPLACE)
+        self.ai.release(RuntimeError("no luck"))
+        self.finish(2)
+        self.assertEqual(self.column(app.STATUS)[0], "Failed")
+        with mock.patch.object(self.win, "ask_existing") as ask:
+            self.win.retry.click()
+            self.finish(1)
+        ask.assert_not_called()
+        self.assertEqual(self.column(app.STATUS)[0], "Saved")
+
+    def test_asks_before_photos_are_read(self):
         self.win.add_paths([self.photos])
-        self.win.start.click()
+        with mock.patch.object(self.win, "ask_existing", return_value=None) as ask:
+            self.win.start.click()
+        self.assertEqual(ask.call_args.args, (0, 3, 3))
         self.assertIsNone(self.win.worker)
-        self.assertIn("still being read", self.questions[0])
+
+    def test_the_question_about_tags(self):
+        def press(label):
+            def fake(box):
+                self.labels = [b.text() for b in box.buttons()]
+                next(b for b in box.buttons() if label in b.text()).click()
+            return mock.patch.object(QMessageBox, "exec", fake)
+        for label, choice in (("Replace", REPLACE), ("Add", ADD), ("Skip", SKIP), ("Cancel", None)):
+            with press(label):
+                self.assertEqual(self.win.ask_existing(1, 0, 3), choice)
+        with press("Replace"):
+            self.win.ask_existing(3, 0, 3)
+        self.assertNotIn("Skip", self.labels)  # it would leave nothing to do
 
     def test_damaged_photo_is_reported(self):
         (self.photos / "a.jpg").write_bytes(b"not a photo")
@@ -298,6 +347,35 @@ class WindowTests(TempFolder):
         self.wait(lambda: self.win.worker is None)  # tagging would wait for the AI
         self.assertEqual(self.column(app.STATUS), ["Saved"] * 3)
         self.assertEqual(metadata.read(self.photos / "a.jpg").keywords, ["Kenya"])
+
+    def enter_key(self, text, answer):
+        """Fill in the key dialog; answer is what Google says about the key."""
+        def fill(dialog):
+            dialog.key.setText(text)
+            dialog.accept()
+            return dialog.result()
+        with mock.patch.object(app.KeyDialog, "exec", fill, create=True), \
+                mock.patch.object(providers, "check_key", return_value=answer), \
+                mock.patch.object(keystore, "default_path", return_value=self.dir / "settings.json"):
+            return self.win.enter_key(), keystore.load()
+
+    def test_gemini_key(self):
+        self.assertEqual(self.enter_key(' "good key" ', (True, "")), (True, "goodkey"))
+        self.assertEqual(self.enter_key("bad", (False, "not accepted")), (False, "goodkey"))
+        self.assertEqual(self.enter_key("", (True, "")), (False, "goodkey"))
+        self.reply = Button.No
+        self.assertEqual(self.enter_key("offline", (None, "no internet")), (False, "goodkey"))
+        self.reply = Button.Yes
+        self.assertEqual(self.enter_key("offline", (None, "no internet")), (True, "offline"))
+
+    def test_asks_for_a_key_before_the_first_run(self):
+        self.load()
+        self.win.make_provider = app.GeminiProvider
+        with mock.patch.object(providers, "gemini_key", return_value=""), \
+                mock.patch.object(self.win, "enter_key", return_value=False) as ask:
+            self.win.start.click()
+        ask.assert_called_once()
+        self.assertIsNone(self.win.worker)
 
     def test_tick_and_untick_all(self):
         self.load()
