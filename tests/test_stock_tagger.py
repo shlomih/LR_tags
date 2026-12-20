@@ -17,6 +17,7 @@ import keystore  # noqa: E402
 import metadata  # noqa: E402
 import presets  # noqa: E402
 import providers  # noqa: E402
+import spelling  # noqa: E402
 from engine import ADD, REPLACE, SKIP, Settings  # noqa: E402
 from metadata import Metadata  # noqa: E402
 
@@ -90,6 +91,19 @@ class KeywordTests(unittest.TestCase):
         got = self.names(["Kenya"], ["leader"], ["new"], old, 45)
         self.assertEqual(got, old[:5] + ["Kenya", "leader"] + old[5:] + ["new"])
 
+    def test_popular_words_and_phrases(self):
+        got = engine.merge_keywords(["Kenya"], ["leader"], list("abcdefg"), [], 45, ["cheetah cubs"], ["cubs hunting"])
+        self.assertEqual([k for k, _ in got],
+                         ["a", "b", "c", "d", "e", "Kenya", "cheetah cubs", "leader", "cubs hunting", "f", "g"])
+        self.assertEqual((dict(got)["cheetah cubs"], dict(got)["cubs hunting"]), ("popular", "phrase"))
+        # Over the limit: AI words go first, then phrases, theme tags and popular words
+        args = (["Kenya"], ["leader"], list("abcdefg"), [])
+        self.assertEqual(self.names(*args, 9, ["pop"], ["phrase"]),
+                         ["a", "b", "c", "d", "e", "Kenya", "pop", "leader", "phrase"])
+        self.assertEqual(self.names(*args, 4, ["pop"], ["phrase"]), ["Kenya", "pop", "leader", "phrase"])
+        self.assertEqual(self.names(*args, 2, ["pop"], ["phrase"]), ["Kenya", "pop"])
+        self.assertEqual(self.names(*args, 1, ["pop"], ["phrase"]), ["Kenya"])
+
     def test_clean(self):
         self.assertEqual(engine.clean_keyword(" Café (São Tomé)! "), "Cafe Sao Tome")
         self.assertEqual(engine.clean_keyword("Grevy’s zebra"), "Grevy's zebra")
@@ -104,6 +118,13 @@ class KeywordTests(unittest.TestCase):
         self.assertIn("location is unknown", without)
         self.assertNotIn("theme_keywords", without)
         self.assertNotIn("theme_keywords", engine.build_schema(Settings())["properties"])
+        self.assertIn("usual habitat", without)  # only what the photo shows
+        self.assertNotIn("popular_keywords", without)
+        more = engine.build_prompt(Settings(popular="walrus, king penguin", phrases=3))
+        self.assertIn('["walrus", "king penguin"]', more)
+        self.assertIn("up to 3 short phrases", more)
+        schema = engine.build_schema(Settings(popular="walrus", phrases=0))["properties"]
+        self.assertEqual(("popular_keywords" in schema, "search_phrases" in schema), (True, False))
 
 
 class MetadataTests(TempFolder):
@@ -244,6 +265,18 @@ class ProcessTests(TempFolder):
         result = engine.process_photo(photo, Settings("Mara River, Kenya"), FakeAI(answer(landmark="Mara River")))
         self.assertEqual(result.warnings, [])
 
+    def test_phrases_popular_words_and_filler(self):
+        photo = make_photo(self.dir / "a.jpg")
+        reply = answer(keywords=["cheetah", "photography", "Color Image", "grass"],
+                       search_phrases=["horizontal", "cheetah cubs hunting", "mother and cubs", "third phrase"],
+                       popular_keywords=["Cheetah Cub", "made up", "walrus"])
+        settings = Settings(popular="cheetah cubs, walrus", phrases=2)
+        result = engine.process_photo(photo, settings, FakeAI(reply))
+        self.assertEqual(result.meta.keywords,
+                         ["cheetah", "grass", "cheetah cubs", "walrus", "cheetah cubs hunting", "mother and cubs"])
+        self.assertEqual(result.sources["cheetah cubs"], "popular")
+        self.assertEqual(result.sources["mother and cubs"], "phrase")
+
     def test_skip_add_replace(self):
         photo = make_photo(self.dir / "a.jpg")
         metadata.write(photo, Metadata("Old title", "", ["old"]))
@@ -287,6 +320,59 @@ class ProcessTests(TempFolder):
         width, height = ai.sizes[0]
         self.assertEqual(height, 1024)
         self.assertAlmostEqual(width, 683, delta=1)
+
+
+class ReviewTests(TempFolder):
+    def setUp(self):
+        super().setUp()
+        self.photo = make_photo(self.dir / "a.jpg")
+        metadata.write(self.photo, Metadata("Cheeta hunting", "Cheetah cubs", [
+            "cheetah", "jungle", "Cheetah Print", "savanna", "grass", "dawn", "Kenya"]))
+        self.reply = {"remove": [{"keyword": "JUNGLE", "reason": "Masai Mara is savanna"},
+                                 {"keyword": "cheetah print", "reason": "a pattern"},
+                                 {"keyword": "not there", "reason": "?"}],
+                      "add": ["cheetah cubs", "Cheetah", "photography", "cub", "cubs"],
+                      "title": "Cheetah hunting.", "description": ""}
+
+    def test_suggestions_change_nothing(self):
+        before = self.photo.read_bytes()
+        ai = FakeAI(self.reply)
+        result = engine.review_photo(self.photo, Settings("Masai Mara, Kenya", max_keywords=7), ai)
+        self.assertEqual(self.photo.read_bytes(), before)
+        self.assertEqual(result.status, "reviewed")
+        self.assertEqual(result.meta, metadata.read(self.photo))
+        review = result.review
+        self.assertEqual(review.remove, [("jungle", "Masai Mara is savanna"), ("Cheetah Print", "a pattern")])
+        self.assertEqual((review.add, review.extra), (["cheetah cubs", "cub"], []))
+        self.assertEqual(review.proposed, Metadata("Cheetah hunting", "Cheetah cubs", [
+            "cheetah", "savanna", "grass", "dawn", "Kenya", "cheetah cubs", "cub"]))
+        self.assertEqual(result.warnings, ["2 to remove, 2 to add, text corrected"])
+        self.assertIn('"Cheeta hunting"', ai.prompts[0])
+        self.assertIn("Masai Mara, Kenya", ai.prompts[0])
+
+    def test_your_own_words_are_never_removed(self):
+        self.reply["remove"] += [{"keyword": "Kenya", "reason": "not visible"},
+                                 {"keyword": "savanna", "reason": "not visible"}]
+        settings = Settings("Masai Mara, Kenya", "safari, savannas", max_keywords=7)
+        removed = [k for k, _ in engine.review_photo(self.photo, settings, FakeAI(self.reply)).review.remove]
+        self.assertEqual(removed, ["jungle", "Cheetah Print"])
+
+    def test_suggestions_over_the_limit(self):
+        review = engine.review_photo(self.photo, Settings(max_keywords=6), FakeAI(self.reply)).review
+        self.assertEqual((review.add, review.extra), (["cheetah cubs"], ["cub"]))
+
+    def test_photo_without_tags(self):
+        empty = make_photo(self.dir / "b.jpg")
+        ai = FakeAI()
+        result = engine.review_photo(empty, Settings(), ai)
+        self.assertEqual((result.status, result.warnings, ai.prompts), ("skipped", ["No tags to review"], []))
+
+
+class SpellingTests(unittest.TestCase):
+    def test_suspects(self):
+        found = spelling.suspects(["cheeta, warlus", "Tsavo, Etosha, cafe, safari, big cat", "lion"],
+                                  known=["Warlus"])
+        self.assertEqual(found, {"cheeta": "cheetah"})
 
 
 class ProviderTests(TempFolder):
@@ -435,10 +521,11 @@ class PresetTests(TempFolder):
         store.presets["ספארי קניה"] = Settings("Kenya", "safari", ["Leadership"], 3, 40, ADD)
         store.last = Settings(location="Kenya")
         store.custom_themes = ["Patience"]
+        store.known_words = ["tsavo"]
         store.save()
         again = presets.Store(path)
-        self.assertEqual((again.presets, again.last, again.custom_themes),
-                         (store.presets, store.last, store.custom_themes))
+        self.assertEqual((again.presets, again.last, again.custom_themes, again.known_words),
+                         (store.presets, store.last, store.custom_themes, ["tsavo"]))
 
     def test_damaged_or_old_file(self):
         path = self.dir / "settings.json"

@@ -21,6 +21,13 @@ RATE_LIMIT_WAIT = 60
 
 SKIP, ADD, REPLACE = "skip", "add", "replace"
 MINE, THEME, AI, EXISTING = "mine", "theme", "ai", "existing"
+POPULAR, PHRASE = "popular", "phrase"
+MAX_POPULAR = 300      # words from the popular list that are sent to the AI
+MAX_SUGGESTIONS = 15   # keywords a review may add
+
+# Words that fit almost every stock photo, so they only take up places
+FILLER = {"photography", "photo", "photos", "photograph", "image", "images", "picture", "stock photo",
+          "stock image", "color image", "colour image", "horizontal", "vertical"}
 
 
 @dataclass
@@ -31,6 +38,8 @@ class Settings:
     tags_per_theme: int = 5
     max_keywords: int = 45
     existing: str = SKIP
+    phrases: int = 5    # buyer phrases per photo, such as "cheetah cubs hunting"
+    popular: str = ""   # words that sell; the AI adds the ones that fit the photo
 
 
 @dataclass
@@ -39,6 +48,16 @@ class Result:
     meta: metadata.Metadata
     sources: dict = field(default_factory=dict)  # keyword -> MINE, THEME, AI or EXISTING
     warnings: list = field(default_factory=list)
+    review: object = None  # a Review, when the tags were only checked
+
+
+@dataclass
+class Review:
+    """What a review suggests. The photo itself is not changed."""
+    remove: list            # [(keyword, reason)]
+    add: list               # keywords that fit within the limit
+    extra: list             # more good keywords that did not fit
+    proposed: metadata.Metadata
 
 
 # ---------------------------------------------------------------- keywords
@@ -75,22 +94,24 @@ def same_word_key(keyword):
     return key
 
 
-def merge_keywords(mine, themed, seen_by_ai, existing, limit):
+def merge_keywords(mine, themed, seen_by_ai, existing, limit, popular=(), phrases=()):
     """Combine all keywords, best first. Returns [(keyword, source)].
 
-    Over the limit, AI words go first, then existing ones, then theme tags. Your own
-    tags are the last to be dropped.
+    Over the limit, AI words go first, then buyer phrases, existing tags, theme tags and
+    popular words. Your own tags are the last to be dropped.
     """
     main, main_source = (existing, EXISTING) if existing else (seen_by_ai, AI)
     ordered = ([(k, main_source) for k in main[:LEADING]]
                + [(k, MINE) for k in mine]
+               + [(k, POPULAR) for k in popular]
                + [(k, THEME) for k in themed]
+               + [(k, PHRASE) for k in phrases]
                + [(k, main_source) for k in main[LEADING:]]
                + ([(k, AI) for k in seen_by_ai] if existing else []))
 
     # A word that is in several groups keeps its first place and its strongest source
     best = {}
-    for group, source in ((mine, MINE), (themed, THEME)):
+    for group, source in ((mine, MINE), (popular, POPULAR), (themed, THEME), (phrases, PHRASE)):
         for k in group:
             best.setdefault(same_word_key(k), (k, source))
     merged, seen = [], set()
@@ -100,7 +121,7 @@ def merge_keywords(mine, themed, seen_by_ai, existing, limit):
             seen.add(key)
             merged.append(best.get(key, (keyword, source)))
 
-    for source in (AI, EXISTING, THEME, MINE):
+    for source in (AI, PHRASE, EXISTING, THEME, POPULAR, MINE):
         for i in range(len(merged) - 1, -1, -1):
             if len(merged) <= limit:
                 return merged
@@ -195,6 +216,10 @@ def build_schema(settings):
     }
     if settings.location.strip():
         props["landmark"] = {"type": "STRING"}
+    if settings.phrases > 0:
+        props["search_phrases"] = words
+    if popular_words(settings):
+        props["popular_keywords"] = words
     if settings.themes:
         props["theme_keywords"] = {"type": "ARRAY", "items": {
             "type": "OBJECT",
@@ -217,6 +242,7 @@ def build_prompt(settings):
         "search, not invented phrases. Name the exact species only if you are confident. "
         "Keep terms of several words together as one keyword: big cat, golden hour, not big, cat, "
         "golden, hour. Do not repeat a word in another form, such as a plural.",
+        SEEN_ONLY,
         "shows_brand_or_logo: true if a brand name, logo or trademark can be seen.",
         "shows_recognizable_person: true if somebody could be recognised.",
         "Never put brand names in the title, description or keywords.",
@@ -232,6 +258,13 @@ def build_prompt(settings):
             "recognisable in the photo, or an empty string.")
     else:
         lines.append("The location is unknown. Do not name any country, region, park or place.")
+    if settings.phrases > 0:
+        lines.append(
+            f"search_phrases: up to {settings.phrases} short phrases of two to four words that a buyer "
+            "could type to find exactly this photo. Each joins the main subject with something the "
+            "photo clearly shows: its age, group, action or setting. For example: cheetah cubs "
+            "hunting, king penguin colony, elephant family. Do not repeat a keyword.")
+    lines += _popular_lines(settings, "popular_keywords")
     if settings.themes:
         themes = json.dumps(settings.themes, ensure_ascii=False)
         lines.append(
@@ -244,6 +277,84 @@ def build_prompt(settings):
     return "\n".join(lines)
 
 
+SEEN_ONLY = (
+    "Describe only what can be seen in this photo. Do not add facts about the species that the "
+    "photo does not show, such as its diet, range, usual habitat or behaviour at other times. If the "
+    "animals are young, say so: cub, chick, calf, baby animal. Do not use pattern or product words "
+    "such as cheetah print or animal pattern, and leave out words that fit almost any photo, such "
+    "as photography, color image or horizontal.")
+
+
+def popular_words(settings):
+    return split_tags(settings.popular)[0][:MAX_POPULAR]
+
+
+def _popular_lines(settings, name):
+    words = popular_words(settings)
+    if not words:
+        return []
+    return [f"{name}: from this list of words that buyers often search for, choose only those that "
+            f"clearly describe this photo: {json.dumps(words, ensure_ascii=False)}. Copy them exactly. "
+            "Give an empty list if none fit."]
+
+
+def _place_lines(settings):
+    if not settings.location.strip():
+        return ["The location is unknown. Do not name any country, region, park or place."]
+    place = json.dumps(settings.location.strip(), ensure_ascii=False)
+    return [f"The photo was taken here: {place}. Treat this as a fact and use it to identify the "
+            "species. Do not name any other country, region, park or place."]
+
+
+def build_review_prompt(settings, before):
+    current = json.dumps(before.keywords, ensure_ascii=False)
+    return "\n".join([
+        "A photographer sells this photo on stock sites (Shutterstock, Adobe Stock, Getty Images). "
+        "Check its metadata against what the photo shows. Write in English.",
+        *_place_lines(settings),
+        "",
+        f"Current title: {json.dumps(before.title, ensure_ascii=False)}",
+        f"Current description: {json.dumps(before.description, ensure_ascii=False)}",
+        f"Current keywords: {current}",
+        "",
+        "remove: the current keywords that should go, each with a short reason. Remove a keyword if "
+        "it is not visible in the photo, names the wrong species or place, is misspelt, is a general "
+        "fact about the species rather than something the photo shows (diet, range, usual habitat, "
+        "behaviour that is not shown), is a pattern or product word such as cheetah print, or fits "
+        "almost any photo, such as photography, color image or horizontal. Keep keywords for the "
+        "mood, light, setting and ideas that the photo clearly supports. Keep correct place names, "
+        "such as the location's country, region or continent (Africa for Kenya), habitat words that "
+        "fit the place, such as savanna in the Masai Mara, and words for the kind of trip, such as "
+        "safari or expedition, even though they cannot be seen. Remove a keyword only when you are sure; when in doubt, "
+        "keep it. Copy each keyword exactly.",
+        f"add: up to {MAX_SUGGESTIONS} missing keywords that buyers would search for to find this "
+        "photo, the most important first: the correct spelling of misspelt keywords, the subject's "
+        "age, group, action and setting, and short phrases of two to four words such as cheetah "
+        "cubs hunting. Only what the photo clearly shows.",
+        *_popular_lines(settings, "Also add the words that fit"),
+        "title: the current title with spelling mistakes and wrong names corrected, otherwise "
+        "unchanged. If there is none, write a short factual title of at most 60 characters.",
+        "description: the current description, corrected in the same way. If there is none, write "
+        "one or two factual sentences.",
+        SEEN_ONLY,
+    ])
+
+
+def build_review_schema():
+    words = {"type": "ARRAY", "items": {"type": "STRING"}}
+    props = {
+        "remove": {"type": "ARRAY", "items": {
+            "type": "OBJECT",
+            "properties": {"keyword": {"type": "STRING"}, "reason": {"type": "STRING"}},
+            "required": ["keyword", "reason"],
+        }},
+        "add": words,
+        "title": {"type": "STRING"},
+        "description": {"type": "STRING"},
+    }
+    return {"type": "OBJECT", "properties": props, "required": list(props)}
+
+
 # ---------------------------------------------------------------- one photo
 
 def make_preview(photo_path, dest):
@@ -254,12 +365,11 @@ def make_preview(photo_path, dest):
     upright.save(dest, "JPEG", quality=85)
 
 
-def ask_about(photo_path, settings, provider, stop):
+def ask_about(photo_path, prompt, schema, provider, stop):
     fd, preview = tempfile.mkstemp(prefix="stocktagger_", suffix=".jpg")
     os.close(fd)
     try:
         make_preview(photo_path, preview)
-        prompt, schema = build_prompt(settings), build_schema(settings)
         try:
             return provider.ask(preview, prompt, schema)
         except RateLimited:
@@ -278,10 +388,12 @@ def process_photo(photo_path, settings, provider, stop=None):
         return Result("skipped", before, {k: EXISTING for k in before.keywords},
                       ["Already had tags"])
 
-    answer = ask_about(photo_path, settings, provider, stop)
-    seen_by_ai = _keywords(answer.get("keywords"))
+    answer = ask_about(photo_path, build_prompt(settings), build_schema(settings), provider, stop)
+    seen_by_ai = _keywords(answer.get("keywords"), FILLER)
     if not seen_by_ai:
         raise RuntimeError("The AI gave no keywords for this photo.")
+    phrases = _keywords(answer.get("search_phrases"), FILLER)[:max(settings.phrases, 0)]
+    popular = _chosen(answer.get("popular_keywords"), popular_words(settings))
 
     places = split_tags(settings.location)[0]
     mine = places + split_tags(settings.my_tags)[0]
@@ -291,7 +403,7 @@ def process_photo(photo_path, settings, provider, stop=None):
     themed, empty_themes = _theme_tags(answer, settings)
     keep = before if settings.existing == ADD else metadata.Metadata()
     merged = merge_keywords(mine, themed, seen_by_ai, keep.keywords,
-                            min(settings.max_keywords, MAX_KEYWORDS))
+                            min(settings.max_keywords, MAX_KEYWORDS), popular, phrases)
 
     saved = metadata.write(photo_path, metadata.Metadata(
         keep.title or str(answer.get("title") or "").strip().rstrip("."),
@@ -312,6 +424,49 @@ def process_photo(photo_path, settings, provider, stop=None):
     return Result("saved", saved, dict(merged), warnings)
 
 
+def review_photo(photo_path, settings, provider, stop=None):
+    """Ask which of a photo's tags are wrong and which are missing. Changes nothing."""
+    stop = stop or threading.Event()
+    before = metadata.read(photo_path)
+    sources = {k: EXISTING for k in before.keywords}
+    if not before.keywords:
+        return Result("skipped", before, sources, ["No tags to review"])
+    answer = ask_about(photo_path, build_review_prompt(settings, before), build_review_schema(),
+                       provider, stop)
+
+    current = {k.lower(): k for k in before.keywords}
+    # Your own words are never suggested for removal
+    yours = {same_word_key(k) for k in split_tags(settings.location)[0] + split_tags(settings.my_tags)[0]
+             + popular_words(settings)}
+    remove = {}
+    for entry in answer.get("remove") or []:
+        if isinstance(entry, dict):
+            keyword = current.get(" ".join(str(entry.get("keyword", "")).split()).lower())
+            if keyword and keyword not in remove and same_word_key(keyword) not in yours:
+                remove[keyword] = " ".join(str(entry.get("reason") or "").split())
+    kept = [k for k in before.keywords if k not in remove]
+
+    taken = {same_word_key(k) for k in before.keywords}
+    add = []
+    for keyword in _keywords(answer.get("add"), FILLER):
+        if same_word_key(keyword) not in taken:
+            taken.add(same_word_key(keyword))
+            add.append(keyword)
+    add = add[:MAX_SUGGESTIONS]
+    room = max(0, min(settings.max_keywords, MAX_KEYWORDS) - len(kept))
+    fits, extra = add[:room], add[room:]
+
+    proposed = metadata.Metadata(
+        str(answer.get("title") or "").strip().rstrip(".") or before.title,
+        str(answer.get("description") or "").strip() or before.description,
+        kept[:LEADING] + fits + kept[LEADING:])
+    review = Review(list(remove.items()), fits, extra, proposed)
+    summary = ([f"{len(remove)} to remove"] if remove else []) + ([f"{len(add)} to add"] if add else [])
+    if (proposed.title, proposed.description) != (before.title, before.description):
+        summary.append("text corrected")
+    return Result("reviewed", before, sources, [", ".join(summary) or "Tags look right"], review)
+
+
 def check(meta):
     """Problems that a stock site could reject the photo for."""
     warnings = []
@@ -326,11 +481,22 @@ def check(meta):
     return warnings
 
 
-def _keywords(value):
+def _keywords(value, leave_out=()):
     if not isinstance(value, list):
         return []
     cleaned = (clean_keyword(v) for v in value if isinstance(v, str))
-    return [k for k in cleaned if k]
+    return [k for k in cleaned if k and k.lower() not in leave_out]
+
+
+def _chosen(value, allowed):
+    """The AI's choice from a list, spelled as in the list. Anything else is ignored."""
+    by_key = {same_word_key(w): w for w in allowed}
+    chosen = []
+    for keyword in _keywords(value):
+        word = by_key.get(same_word_key(keyword))
+        if word and word not in chosen:
+            chosen.append(word)
+    return chosen
 
 
 def _theme_tags(answer, settings):

@@ -44,6 +44,7 @@ Invoke-Step "Building the app" {
         --icon "$root\stock_tagger\icon.ico" --version-file "$root\build\version_info.txt" `
         --paths LRTags.lrplugin --paths stock_tagger `
         --add-data "$root\stock_tagger\icon.ico;." --add-data "$root\build\licenses;licenses" `
+        --add-data "$root\.venv-build\Lib\site-packages\spellchecker\resources\en.json.gz;spellchecker\resources" `
         --exclude-module iptcinfo3 --exclude-module pyexiv2 --exclude-module tkinter `
         stock_tagger\app.py
 }
